@@ -1,72 +1,114 @@
 #include "scenery.hpp"
-#include <imgui.h>
+#include "workshop.hpp"
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
-#include <fstream>
-#include <iostream>
 #include <filesystem>
+#include <iostream>
 
 namespace ui = ImGui;
-constexpr int limit = 48;
-const char *filename = "ridgeline.track";
-bool valid(const std::string &code) {
-    return !code.empty() && code.size() <= limit && code.find_first_not_of("SLROH") == std::string::npos;
-}
 int test() {
-    Course c(demo);
-    if (!c.closed || !valid(demo) || valid("SX") || valid("") || valid(std::string(limit + 1, 'S')))
+    Workshop editor;
+    Layout loaded;
+    if (!loaded.decode(editor.map.encode()) || loaded != editor.map || loaded.decode("RG1:") ||
+        loaded.decode("S!"))
         return 1;
+    if (!loaded.decode("SSSOSHRRSSSOSHRR") || !loaded.trace().closed)
+        return 16;
+    Course c(editor.map);
+    if (!c.closed || c.spans.size() != 1)
+        return 2;
     for (float s = 0; s < c.length(); s += .2f) {
-        Frame a = c.sample(s);
+        auto a = c.sample(s);
         if (!(length(a.up()) > .999f && distance(a.p, c.sample(s + .2f).p) < .201f))
-            return 2;
+            return 3;
     }
     Race slow;
-    slow.s = c.path[c.ends[2]].s + 58;
+    slow.s = c.path[c.ends[0]].s + 68 + 58;
     slow.v = 6;
-    slow.step(c, .01, 0, 0, 0);
-    if (slow.state != State::Falling)
-        return 3;
-    float startHeight = slow.body.p.y;
-    for (int i = 0; i < 120; ++i)
+    for (int i = 0; i < 120; i++)
+        slow.step(c, 1.f / 120, 0, 0, 0);
+    if (slow.state != State::Falling || slow.body.p.y > 35)
+        return 4;
+    for (int i = 0; i < 600; i++)
         slow.step(c, 1.f / 120, 1, 0, 1);
-    if (slow.state != State::Falling || slow.body.p.y >= startHeight - 3)
-        return 6;
-    for (int i = 0; i < 600; ++i)
-        slow.step(c, 1.f / 120, 1, 0, 1);
-    if (slow.state != State::Crashed || slow.v != 0 || slow.body.up().y >= 0)
-        return 7;
-    Race stalled;
-    stalled.s = c.path[c.ends[2]].s + 25;
-    for (int i = 0; i < 60; ++i)
-        stalled.step(c, 1.f / 120, 0, 1, 0);
-    if (stalled.state != State::Falling || stalled.velocity.y >= 0)
-        return 10;
+    if (slow.state != State::Crashed || slow.v != 0)
+        return 5;
     Race straight;
-    for (int i = 0; i < 2400; ++i)
+    for (int i = 0; i < 1200; i++)
         straight.step(c, 1.f / 120, 1, 0, 0);
-    if (straight.state != State::Crashed || straight.yaw != 0 || straight.s < c.path[c.ends[5]].s ||
-        straight.s >= c.path[c.ends[6]].s || straight.side != -1)
-        return 8;
-    Race tap;
-    tap.v = 7;
-    tap.x = 4.4f;
-    tap.yaw = .4f;
-    tap.step(c, .01f, 1, 0, 0);
-    if (tap.state != State::Driving || tap.v != 0)
-        return 9;
+    if (straight.state != State::Falling && straight.state != State::Crashed)
+        return 6;
     Race race;
     for (int i = 0; i < 12000 && race.state == State::Driving; i++) {
         float desired = c.sample(race.s + race.v * .1f).heading - .05f * race.x;
-        float steer = clamp((desired - race.yaw) * 9.f, -1.f, 1.f);
-        race.step(c, 1.f / 120, 1, 0, steer);
+        race.step(c, 1.f / 120, 1, 0, clamp((desired - race.yaw) * 9.f, -1.f, 1.f));
     }
-    if (race.state != State::Finished || race.time > 45)
-        return 4;
-    if (!Course("LLLL").closed || Course("SOH").closed)
-        return 5;
+    if (race.state != State::Finished || race.time > 60)
+        return 7;
+    editor.map = {};
+    editor.paint({4, 9}, false);
+    editor.paint({4, 6}, false);
+    editor.paint({7, 6}, false);
+    if (editor.map.trace().connected != 7 || !editor.map.get({4, 6}).corner())
+        return 8;
+    editor.restore(editor.undo, editor.redo);
+    if (editor.map.start() != -1)
+        return 9;
+    editor.restore(editor.redo, editor.undo);
+    Course bend(editor.map);
+    Race driver;
+    driver.v = 40;
+    driver.yaw = .45f;
+    for (int i = 0; i < 80; i++)
+        driver.step(bend, 1.f / 120, 1, 0, 0);
+    if (!driver.grass || driver.state != State::Driving || driver.x < 6)
+        return 10;
+    for (int i = 0; i < 160; i++)
+        driver.step(bend, 1.f / 120, 1, 0, -1);
+    for (int i = 0; i < 120 && driver.grass; i++)
+        driver.step(bend, 1.f / 120, 1, 0, 0);
+    if (driver.grass || driver.state != State::Driving || driver.yaw >= 0)
+        return 11;
+    Race noSteer;
+    for (int i = 0; i < 1500 && !noSteer.grass; i++)
+        noSteer.step(bend, 1.f / 120, 1, 0, 0);
+    if (!noSteer.grass || noSteer.state != State::Driving || noSteer.s < tileSize * 3)
+        return 17;
+    Layout cross;
+    cross.put({4, 5}, {'A', 0});
+    cross.put({4, 4}, {'V', 0});
+    cross.put({4, 3}, {'T', 0});
+    Course overpass(cross);
+    if (overpass.spans.size() != 2 || overpass.sample(204).p.y < 9)
+        return 12;
+    int span = 0;
+    float s = 0, x = 0;
+    if (!overpass.project(Layout::center({4, 4}), s, x, span) || span != 1)
+        return 18;
+    Race impact;
+    impact.s = 300;
+    impact.v = 38;
+    impact.yaw = .5f;
+    for (int i = 0; i < 80; i++)
+        impact.step(overpass, 1.f / 120, 1, 0, 0);
+    if (impact.state != State::Crashed)
+        return 13;
+    for (char k : roads) {
+        if (k == 'A')
+            continue;
+        Layout l;
+        l.put({8, 8}, {'A', 0});
+        l.put({8, 7}, {k, 0});
+        Course piece(l);
+        if (l.trace().connected != 2 || piece.length() < 200)
+            return 14;
+        for (const auto &f : piece.path)
+            if (!(length(f.up()) > .999f))
+                return 15;
+    }
     return 0;
 }
+
 void style() {
     auto &s = ui::GetStyle();
     s.WindowRounding = 10;
@@ -98,8 +140,12 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::PushFont(nullptr, 29);
     ui::Text("%02d:%05.2f", int(r.time) / 60, std::fmod(r.time, 60.f));
     ui::PopFont();
-    ui::ProgressBar(r.s / c.length(), {231, 5}, "");
-    ui::Text("%.0f / %.0f m", r.s, c.length());
+    if (r.grass || r.span)
+        ui::TextColored(mint, "%s", r.grass ? "OFF ROAD" : "FREE DRIVE");
+    else {
+        ui::ProgressBar(r.s / c.length(), {231, 5}, "");
+        ui::Text("%.0f / %.0f m", r.s, c.length());
+    }
     if (best > 0)
         ui::TextColored(mint, "Best   %.2f s", best);
     ui::End();
@@ -130,118 +176,6 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
         ui::End();
     }
 }
-struct Workshop {
-    std::string code = demo, message;
-    int selected = 0;
-    float angle = .63f, zoom = 1;
-    bool focus = false, scroll = false;
-    void menu(const Course &c, bool &edit) {
-        auto h = ui::GetIO().DisplaySize.y;
-        ui::SetNextWindowPos({16, 16});
-        ui::SetNextWindowSize({322, h - 32});
-        ui::Begin("Workshop", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
-        ui::TextColored(mint, "R I D G E L I N E    /    WORKSHOP");
-        ui::Text("%s   /   %.0f m   /   %zu of %d", c.closed ? "Circuit" : "Sprint", c.length(), code.size(),
-                 limit);
-        ui::SeparatorText("Course order");
-        const std::string types = "SLROH";
-        const char *names[] = {"Straight", "Left 90", "Right 90", "Loop", "Crest"};
-        if (ui::BeginListBox("##pieces", {-1, std::max(78.f, h - 493)})) {
-            for (int i = 0; i < int(code.size()); i++) {
-                char label[60];
-                snprintf(label, sizeof(label), "%02d    %s", i + 1, names[types.find(code[i])]);
-                if (ui::Selectable(label, selected == i))
-                    selected = i;
-                if (selected == i && (scroll || ui::IsWindowAppearing()))
-                    ui::SetScrollHereY();
-            }
-            ui::EndListBox();
-            scroll = false;
-        }
-        ui::SeparatorText("Insert after selection");
-        ui::BeginDisabled(code.size() >= limit);
-        for (int i = 0; i < 5; i++) {
-            if (i % 3)
-                ui::SameLine();
-            if (ui::Button(names[i], {88, 0})) {
-                code.insert(++selected, 1, types[i]);
-                message.clear();
-                scroll = true;
-            }
-        }
-        ui::EndDisabled();
-        ui::SameLine();
-        ui::BeginDisabled(code.size() == 1);
-        if (ui::Button("Remove", {88, 0})) {
-            code.erase(selected, 1);
-            selected = std::max(0, selected - 1);
-            message.clear();
-            scroll = true;
-        }
-        ui::EndDisabled();
-        ui::SeparatorText("Layout");
-        if (ui::Button("New")) {
-            code = "S";
-            selected = 0;
-            message.clear();
-            scroll = true;
-        }
-        ui::SameLine();
-        if (ui::Button("Demo")) {
-            code = demo;
-            selected = 0;
-            message.clear();
-            scroll = true;
-        }
-        ui::SameLine();
-        if (ui::Button("Save")) {
-            std::ofstream f(filename);
-            f << code << '\n';
-            f.close();
-            message = f ? "Saved ridgeline.track" : "Cannot save track";
-        }
-        ui::SameLine();
-        if (ui::Button("Load")) {
-            std::ifstream f(filename);
-            std::string input;
-            if (std::getline(f, input) && valid(input)) {
-                code = input;
-                selected = 0;
-                scroll = true;
-                message = "Loaded ridgeline.track";
-            } else
-                message = "Missing or invalid track";
-        }
-        ui::TextColored(mint, "%s", message.c_str());
-        ui::Checkbox("Focus selection", &focus);
-        ui::SliderFloat("Orbit", &angle, 0, 2 * piF, "%.2f");
-        ui::SliderFloat("Zoom", &zoom, .45f, 3, "%.2f");
-        if (ui::Button("Drive   /   TAB", {-1, 39}))
-            edit = false;
-        ui::End();
-    }
-    void preview(const Course &c, Builder &b, vec3 &eye, vec3 &target, vec3 &up) {
-        int first = selected ? c.ends[selected - 1] : 0, last = c.ends[selected];
-        vec3 lo = c.path[0].p, hi = lo;
-        if (focus)
-            lo = hi = c.path[first].p;
-        for (int i = 0; i < int(c.path.size()); i++) {
-            if (i > first && i <= last) {
-                Frame a = c.path[i - 1], d = c.path[i];
-                b.quad(a.at(-5, .12), a.at(5, .12), d.at(5, .12), d.at(-5, .12), {.01, .78, .5}, 5);
-            }
-            if (!focus || (i >= first && i <= last)) {
-                lo = min(lo, c.path[i].p);
-                hi = max(hi, c.path[i].p);
-            }
-        }
-        target = (lo + hi) * .5f;
-        float radius = (length(hi - lo) + 36) / zoom;
-        target -= vec3(cos(angle), 0, -sin(angle)) * (radius * .22f);
-        eye = target + vec3(sin(angle) * .78f, .99f, cos(angle) * .78f) * radius;
-        up = Y;
-    }
-};
 int main(int argc, char **argv) try {
     if (argc > 1 && std::string(argv[1]) == "--test")
         return test();
@@ -249,7 +183,8 @@ int main(int argc, char **argv) try {
     auto window = renderer.window;
     style();
     Workshop editor;
-    Course c(editor.code);
+    Layout active = editor.map;
+    Course c(active);
     renderer.upload(world(c));
     Race race;
     float best = 0;
@@ -274,24 +209,31 @@ int main(int argc, char **argv) try {
         if (key(ImGuiKey_Escape))
             glfwSetWindowShouldClose(window, true);
         if (key(ImGuiKey_Tab)) {
-            edit = !edit;
+            if (!edit || editor.map.start() >= 0)
+                edit = !edit;
+            else
+                editor.message = "Place a start before driving";
+            editor.preview = false;
             race = {};
             pause = false;
         }
-        if (edit) {
-            auto before = editor.code;
-            editor.menu(c, edit);
-            if (before != editor.code) {
-                c = Course(editor.code);
-                renderer.upload(world(c));
-                best = 0;
-            }
+        if (edit)
+            editor.menu(edit);
+        if ((!edit || editor.preview) && editor.map != active && editor.map.start() >= 0) {
+            active = editor.map;
+            c = Course(active);
+            renderer.upload(world(c));
+            best = 0;
         }
         Builder dynamic;
         vec3 eye, target, up;
-        if (edit)
-            editor.preview(c, dynamic, eye, target, up);
-        else {
+        if (edit) {
+            float radius = editor.zoom * tileSize;
+            float angle = editor.orbit;
+            target = Layout::center(editor.focus) - vec3(cos(angle), 0, -sin(angle)) * (radius * .28f);
+            eye = target + vec3(sin(angle) * .78f, .99f, cos(angle) * .78f) * radius;
+            up = Y;
+        } else {
             if (key(ImGuiKey_R)) {
                 race = {};
                 pause = false;
@@ -325,17 +267,17 @@ int main(int argc, char **argv) try {
                 eye = hood ? a.at(0, 1.37, .55) : a.at(0, 3.08, -7.36);
                 target = a.at(0, hood ? 1.21f : 1.04f, 9);
             }
-            vehicle(dynamic, a, race.s, brake && race.state == State::Driving);
+            vehicle(dynamic, a, race.travel, brake && race.state == State::Driving);
             if (race.state == State::Crashed)
                 crashEffects(dynamic, race);
             hud(c, race, best, pause);
         }
         mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .08f,
-                                      edit ? 16000.f : 3400.f);
+                                      edit ? 16000.f : 5400.f);
         projection[1][1] *= -1;
         ui::Render();
         renderer.draw({projection * lookAt(eye, target, up), vec4(eye, edit ? -1 : 1), vec4(target, 0)},
-                      dynamic.mesh);
+                      dynamic.mesh, !edit || editor.preview);
     }
     return 0;
 } catch (const std::exception &e) {

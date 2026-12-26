@@ -1,7 +1,6 @@
 #pragma once
 #include "course.hpp"
 #include "renderer.hpp"
-#include <glm/gtc/noise.hpp>
 #include <random>
 
 struct Builder {
@@ -33,44 +32,15 @@ const vec3 black(.009, .012, .016), metal(.29, .33, .36), white(.84, .84, .78), 
 Mesh world(const Course &track) {
     Builder b;
     b.box({}, vec3(0), vec3(1000), white, -1);
-    vec3 lo(0), hi(0);
-    for (auto &a : track.path) {
-        lo = min(lo, a.p);
-        hi = max(hi, a.p);
-    }
-    vec3 center = (lo + hi) * .5f;
-    center.y = 0;
-    vec3 half = (hi - lo) * .5f;
-    auto terrain = [&](float x, float z) {
-        vec2 q(x, z);
-        float d = length(max(abs(q) - vec2(half.x, half.z), vec2(0)));
-        float h = 164 + 119 * simplex(q * .005f) + 39 * simplex(q * .017f) + 13 * simplex(q * .041f) +
-                  6 * simplex(q * .12f);
-        float margin = std::max(18.f, (std::max(half.x, half.z) + 1000) / 80);
-        return center + vec3(x, -1.25f + smoothstep(margin, 420.f, d) * std::max(8.f, h), z);
-    };
-    float range = std::max(half.x, half.z) + 1000;
-    float step = range / 130;
     for (int i = -130; i < 130; i++)
         for (int j = -130; j < 130; j++) {
-            float x = i * step, z = j * step;
-            vec3 a = terrain(x, z), c = terrain(x + step, z + step);
+            vec3 a = track.vertex(i, j), c = track.vertex(i + 1, j + 1);
             vec3 grass = mix(vec3(.15, .195, .067), vec3(.096, .127, .079), smoothstep(0.f, 60.f, a.y));
-            b.quad(a, terrain(x + step, z), c, terrain(x, z + step), grass, 2);
+            b.quad(a, track.vertex(i + 1, j), c, track.vertex(i, j + 1), grass, 2);
         }
     std::mt19937 gen(75);
     auto rand = [&]() { return std::generate_canonical<float, 20>(gen); };
-    for (int i = 0; i < 3200; i++) {
-        float x = (rand() * 2 - 1) * (half.x + 285), z = (rand() * 2 - 1) * (half.z + 285);
-        vec3 p = terrain(x, z);
-        bool near = false;
-        for (size_t j = 0; j < track.path.size(); j += 5)
-            if (length(vec2(track.path[j].p.x - p.x, track.path[j].p.z - p.z)) < 14) {
-                near = true;
-                break;
-            }
-        if (near)
-            continue;
+    auto tree = [&](vec3 p) {
         float h = 6 + rand() * 16;
         vec3 green = vec3(.13, .24, .104) * (.57f + rand() * .78f);
         float phase = rand() * piF, width = h * (.2f + .13f * rand());
@@ -82,28 +52,80 @@ Mesh world(const Course &track) {
                 b.mesh.push_back({p + side * (u * 2 - 1) + Y * (v * h - 1.3f), {u, v, 0}, green, 6});
             }
         }
+    };
+    for (int i = 0; i < 4400; i++) {
+        float x = (rand() * 2 - 1) * (track.half.x + 410), z = (rand() * 2 - 1) * (track.half.z + 410);
+        if (abs(x) > track.half.x + 140 || abs(z) > track.half.z + 140) {
+            vec3 p = track.center + vec3(x, 0, z);
+            p.y = track.ground(p);
+            tree(p);
+        }
+    }
+    for (auto &[a, k] : track.props) {
+        if (k == 'F') {
+            tree(a.p);
+        } else if (k == 'W') {
+            b.box(a, {0, -.11, 0}, {128, .14, 128}, {.018, .15, .26}, 4);
+        } else if (k == 'Y') {
+            b.box(a, {0, 4, 0}, {16, 8, 16}, white);
+            b.box(a, {0, 8, 0}, {18, .75, 18}, red);
+            b.box(a, {0, 3, -8}, {12, 5, .2}, black);
+            b.box(a, {0, 6.6, -8}, {12, 1, .3}, metal, 4);
+        } else if (k == 'G') {
+            for (int i = 0; i < 8; i++) {
+                b.box(a, {0, .5f + i * .55f, i * 1.8f - 6}, {32, 1 + i * 1.1f, 1.8f}, i % 2 ? red : metal);
+            }
+            for (float x : {-15.f, 15.f})
+                b.box(a, {x, 6, 6}, {.5, 12, .5}, metal);
+            b.box(a, {0, 12, 0}, {34, .6, 16}, white);
+        } else if (k == 'M') {
+            b.box(a, {0, 22, 0}, {2, 44, 2}, white);
+            for (int i = 0; i < 3; i++) {
+                Frame blade = a;
+                blade.p = a.at(0, 44, -2);
+                blade.r = a.r * cos(i * 2 * piF / 3) + Y * sin(i * 2 * piF / 3);
+                b.box(blade, {12, 0, 0}, {24, 1.2, .48}, white);
+                b.box(blade, {23, 0, 0}, {2, 1.23, .51}, red);
+            }
+        } else if (k == 'Z') {
+            b.box(a, {0, .7, 0}, {2, 1.4, 1.25}, red);
+            b.box(a, {0, .91, 0}, {2.02, .32, 1.27}, white);
+        }
     }
     for (size_t i = 1; i < track.path.size(); i++) {
         const Frame &a = track.path[i - 1], &c = track.path[i];
+        if (c.separate || (c.kind == 'J' && c.phase > .375f && c.phase <= .625f))
+            continue;
         auto strip = [&](float x, float y, float X, float Z, vec3 color, float mat = 0) {
             b.quad(a.at(x, y), a.at(X, Z), c.at(X, Z), c.at(x, y), color, mat);
         };
-        strip(-6, 0, 6, 0, vec3(.067, .074, .081), 1);
-        strip(-6, -.48, 6, -.48, vec3(.14, .16, .17));
+        vec3 asphalt = c.kind == 'D'   ? vec3(.32, .156, .058)
+                       : c.kind == 'I' ? vec3(.39, .61, .76)
+                                       : vec3(.067, .074, .081);
+        strip(-6, 0, 6, 0, asphalt, c.kind == 'I' ? 3 : 1);
+        if (a.p.y > .05f || c.p.y > .05f)
+            strip(-6, -.48, 6, -.48, vec3(.14, .16, .17));
+        if (c.kind == 'T')
+            strip(-6, 6, 6, 6, metal);
         if (int(a.s / 4) % 3 == 1)
             strip(-.07, .021, .07, .021, white);
         for (float d : {-1.f, 1.f}) {
             strip(d * 5, .018, d * 5.15f, .018, white);
             strip(d * 5.32f, .035, d * 6, .06, int(a.s / 3) % 2 ? white : red);
             strip(d * 6, .06, d * 6, -.48, metal);
-            strip(d * 5.99f, .38, d * 5.99f, .72, metal);
-            strip(d * 5.99f, .72, d * 6.15f, .72, white);
-            strip(d * 5.98f, .47, d * 5.98f, .54, black);
-            if (int(a.s / 4) != int(c.s / 4)) {
-                b.box(a, {6.08f * d, .25f, 0}, {.15, .99, .16}, metal);
-                b.box(a, {5.97f * d, .77f, 0}, {.11, .12, .13}, {1, .18, .015}, 5);
+            if (c.kind == 'T') {
+                strip(6 * d, 0, 6 * d, 6, metal);
+                strip(5.98f * d, 3, 5.98f * d, 3.14f, {.2, .85, 1}, 5);
             }
-            if (a.p.y > 2 && a.up().y > .88f && int(a.s / 12) != int(c.s / 12)) {
+            if (c.kind == 'P') {
+                for (int j = 0; j < 8; j++) {
+                    float t = j * piF / 16, u = (j + 1) * piF / 16;
+                    strip(d * (5 + 4 * sin(t)), 4 * (1 - cos(t)), d * (5 + 4 * sin(u)), 4 * (1 - cos(u)),
+                          j == 7 ? red : metal);
+                }
+            }
+            if (a.p.y > 2 && a.up().y > .88f && int(a.s / 12) != int(c.s / 12) &&
+                !(c.kind == 'U' && abs(c.phase - .5f) < .1f) && c.kind != 'Q') {
                 Frame post;
                 post.p = a.at(d * 4, -.4);
                 float height = post.p.y + 1.4f;
@@ -112,7 +134,7 @@ Mesh world(const Course &track) {
         }
     }
     for (int i = 0; i < (track.closed ? 1 : 2); i++) {
-        Frame a = i ? track.path.back() : track.path.front();
+        Frame a = i ? track.sample(track.length()) : track.path.front();
         for (float d : {-1.f, 1.f}) {
             b.box(a, {d * 6.5f, 3, 0}, {.55, 8, .65}, black);
             b.box(a, {d * 6.19f, 3, 0}, {.09, 5, .33}, red, 5);

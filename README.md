@@ -1,7 +1,7 @@
 # Ridgeline
 
 A single-player C++20/Vulkan time trial set in a procedurally generated alpine valley.
-The default 1.28 km circuit has two vertical loops, two crests and four banked turns.
+The default 1.77 km circuit has two loops, a tunnel, a roll, a bridge and four banked turns.
 
 ## Build and play
 
@@ -28,21 +28,35 @@ course and driving simulation checks without opening a window.
 | Tab | Switch between workshop and driving (resets the run) |
 | Esc | Quit |
 
-Keep accelerating through the loops. Steer into bends yourself: releasing the
-steering keys holds your heading. A slow rail impact stops the car; steer away
-and accelerate to recover. Hitting a rail at 72 km/h or faster ends the run.
-If you lose grip in a loop, the car falls under gravity and crashes on impact.
-Press R to restart.
+Keep accelerating through loops. Steer slightly right on the climb and left
+on the descent, then straighten out as the exit bends back to the grid.
+Releasing the steering keys holds your heading, not the road's.
+
+Ordinary roads have open shoulders. Drive over the curb to cross the grass
+at reduced speed, then steer back onto the pavement. You can also explore
+disconnected roads. Leaving an elevated deck or losing grip in a loop can
+send the car tumbling. Avoid water and high-speed impacts with obstacles.
 
 ## Workshop
 
-Select a section in the list, then insert a piece after it or remove it. The selected
-section is highlighted in green. Use **Focus selection**, **Orbit** and **Zoom** to
-inspect it. **New** starts with one straight; **Demo** restores the built-in course.
-**Save** replaces `ridgeline.track` in the working directory; **Load** opens it.
+Press **Tab** for the 16 x 16 map. Each tile spans 136 metres.
 
-The file is a line of up to 48 letters: `S` straight, `L` or `R` banked quarter
-turn, `O` loop with a 15 m rightward exit offset, `H` crest. A layout that ends
-at its starting point and heading becomes a circuit; otherwise it's a sprint.
-Leave a run-up before loops. The editor permits overlaps and doesn't check
-clearance or whether a layout is driveable.
+1. Choose **New**, then drag **Draw** through the grid. The first tile becomes
+   the start, and corners follow the direction you drag. Finish a circuit by
+   returning to the start from behind the orange arrow.
+2. Pick a brush to replace tiles. **R** or the mouse wheel rotates the brush.
+   Right-drag to erase. **Ctrl+Z** and **Ctrl+Y** undo and redo strokes.
+3. Follow the highlighted route from the start. A gap or mismatched connection
+   ends the sprint. Crossings go straight through; rotate a flyover to choose
+   which road goes over the other.
+4. Middle-click a tile, then choose **3D preview** to orbit and zoom around it.
+   Press **Tab** to drive. **Demo** restores the example.
+
+Road brushes include asphalt, dirt and ice straights and turns, banks,
+S-bends, crossings, bridges, flyovers, crests, loops, jumps, rolls, half-pipes,
+tunnels and slaloms. Leave a run-up before jumps and loops. Add hills, water,
+forest, stands, garages and wind turbines on empty tiles.
+
+**Save** replaces `ridgeline.track` in the working directory. **Load** reads
+Ridgeline's grid format and can import older letter sequences that fit the
+grid without overlapping. Imported sections are resized to grid dimensions.

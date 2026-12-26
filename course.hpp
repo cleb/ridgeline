@@ -1,7 +1,10 @@
 #pragma once
+#include "layout.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
+#include <glm/gtc/noise.hpp>
+#include <random>
 #include <algorithm>
 #include <cmath>
 #include <string>
@@ -14,10 +17,12 @@ using std::exp;
 using std::sin;
 constexpr float piF = 3.14159265f;
 constexpr vec3 Y(0, 1, 0);
-const std::string demo = "SSSOSHRRSSSOSHRR";
 struct Frame {
     vec3 p{}, f{0, 0, -1}, r{1, 0, 0};
     float s = 0, heading = 0;
+    char kind = 'S';
+    float phase = 0;
+    bool separate = false;
     vec3 up() const { return cross(r, f); }
     vec3 at(float x, float y, float z = 0) const { return p + r * x + up() * y + f * z; }
     Frame turned(float angle) const {
@@ -30,26 +35,87 @@ struct Frame {
 struct Course {
     std::vector<Frame> path;
     std::vector<int> ends;
-    bool closed;
-    float length() const { return path.back().s; }
-    explicit Course(const std::string &pieces) {
-        path.emplace_back();
-        for (char c : pieces) {
+    std::vector<vec2> spans;
+    std::vector<std::pair<Frame, char>> props;
+    vec3 center{}, half{};
+    float spacing = 0;
+    std::vector<float> heights;
+    bool closed = false;
+    float length() const { return spans.empty() ? 0 : spans.front().y; }
+    explicit Course(const Layout &layout) {
+        Route route = layout.trace();
+        closed = route.closed;
+        std::mt19937 trees(305);
+        std::uniform_real_distribution<float> scatter(-58, 58);
+        for (int i = 0; i < int(layout.tiles.size()); ++i) {
+            Tile t = layout.tiles[i];
+            if (t.road() || t.kind == '.')
+                continue;
+            Frame prop = Frame{}.turned(t.dir * piF / 2);
+            prop.p = Layout::center(Layout::cell(i));
+            props.push_back({prop, t.kind});
+            if (t.kind == 'F') {
+                for (int j = 0; j < 90; j++) {
+                    Frame tree = prop;
+                    tree.p.x += scatter(trees);
+                    tree.p.z += scatter(trees);
+                    props.push_back({tree, 'F'});
+                }
+            }
+        }
+        for (int leg = 0; leg < int(route.legs.size()); ++leg) {
+            auto [cell, in, out, c] = route.legs[leg];
+            if (leg == 0 || leg >= route.connected) {
+                Frame start = Frame{}.turned(in * piF / 2);
+                start.p = Layout::center(cell) - start.f * (tileSize / 2);
+                start.kind = c;
+                start.separate = true;
+                if (!path.empty())
+                    start.s = path.back().s + 1;
+                path.push_back(start);
+                spans.push_back({start.s, start.s});
+            }
             Frame a = path.back();
-            int count = c == 'O' ? 192 : c == 'S' ? 24 : 72;
+            a.separate = false;
+            a.kind = c;
+            a.phase = 0;
+            auto append = [&](Frame b, float phase) {
+                b.phase = phase;
+                b.s = path.back().s + distance(b.p, path.back().p);
+                path.push_back(b);
+            };
+            int count = c == 'O' ? 192 : c == 'S' || c == 'D' || c == 'I' || c == 'A' ? 34 : 80;
+            if (c == 'O') {
+                for (int i = 1; i <= 17; i++)
+                    append(Frame{a.at(0, 0, i * 4), a.f, a.r, 0, a.heading, c}, 0);
+                a = path.back();
+            }
             for (int i = 1; i <= count; i++) {
                 float t = float(i) / count, u = 2 * piF * t;
                 Frame b = a;
-                if (c == 'S')
-                    b.p = a.at(0, 0, 48 * t);
-                if (c == 'H') {
-                    b.p = a.at(0, 7 * (1 - cos(u)), 108 * t);
-                    b.f = normalize(a.f * 108.f + Y * (14 * piF * sin(u)));
+                b.p = a.at(0, 0, tileSize * t);
+                if (c == 'H' || c == 'U' || c == 'J' || c == 'Q') {
+                    float height = c == 'H' ? 8 : c == 'Q' ? 6 : c == 'J' ? 3 : 5;
+                    b.p = a.at(0, height * (1 - cos(u)), tileSize * t);
+                    b.f = normalize(a.f * tileSize + Y * (2 * height * piF * sin(u)));
+                    if (c == 'Q') {
+                        float roll = 2 * piF * smoothstep(.17f, .83f, t);
+                        b.r = a.r * cos(roll) + cross(a.r, b.f) * sin(roll);
+                    }
                 }
-                if (c == 'L' || c == 'R') {
-                    float d = c == 'L' ? -1 : 1, v = u * .25f, bank = .31f * d * sin(u * .5f);
+                if (c == 'K') {
+                    float side = layout.get(cell).dir == in ? 1 : -1;
+                    b.p = a.at(side * 8 * (1 - cos(u)), 0, tileSize * t);
+                    float angle = std::atan2(side * 16 * piF * sin(u), tileSize);
+                    b.f = a.f * cos(angle) + a.r * sin(angle);
+                    b.r = cross(b.f, Y);
+                    b.heading += angle;
+                }
+                if (in != out) {
+                    float d = out == (in + 1) % 4 ? 1 : -1, v = u * .25f,
+                          bank = c == 'B' ? .31f * d * sin(u * .5f) : 0;
                     b.heading += d * v;
-                    b.p = a.at(d * 68 * (1 - cos(v)), 0, 68 * sin(v));
+                    b.p = a.at(d * 68 * (1 - cos(v)), 6.f * sin(abs(bank)), 68 * sin(v));
                     b.f = a.f * cos(v) + a.r * (d * sin(v));
                     b.r = cross(b.f, Y) * cos(bank) - Y * sin(bank);
                 }
@@ -58,19 +124,78 @@ struct Course {
                     b.p = a.at(15 * t * t * (3 - 2 * t), 19 * (1 - cos(u)), 19 * sin(u));
                     vec3 tangent = a.f * cos(u) + Y * sin(u);
                     b.f = normalize(tangent * (38 * piF) + a.r * (90 * t * (1 - t)));
+                    // Measure steering in the loop's rotating pitch plane, even when inverted.
+                    b.heading += std::atan2(dot(b.f, a.r), dot(b.f, tangent));
                     b.r = normalize(cross(b.f, cross(a.r, tangent)));
                 }
                 if (i == count) {
-                    b.f = c == 'L' ? -a.r : c == 'R' ? a.r : a.f;
+                    b.f = in == out ? a.f : out == (in + 1) % 4 ? a.r : -a.r;
                     b.r = cross(b.f, Y);
                     b.p.y = 0;
                 }
-                b.s = path.back().s + distance(b.p, path.back().p);
-                path.push_back(b);
+                append(b, t);
+            }
+            if (c == 'O') {
+                for (int i = 1; i <= 48; i++) {
+                    float t = i / 48.f;
+                    Frame b = a;
+                    b.p = a.at(15 * (1 - t * t * (3 - 2 * t)), 0, 68 * t);
+                    float angle = std::atan2(-90 * t * (1 - t), 68.f);
+                    b.f = a.f * cos(angle) + a.r * sin(angle);
+                    b.r = cross(b.f, Y);
+                    b.heading += angle;
+                    append(b, 1);
+                }
             }
             ends.push_back(int(path.size() - 1));
+            spans.back().y = path.back().s;
+            if (c == 'Z')
+                for (int i = 1; i <= 4; i++) {
+                    Frame cone = a;
+                    cone.p = a.at(i % 2 ? 1.5f : -1.5f, 0, i * 27.f);
+                    props.push_back({cone, 'Z'});
+                }
         }
-        closed = length() > 1 && glm::length(path.back().p) < .1f && path.back().f.z < -.99f;
+        if (path.empty())
+            return;
+        vec3 lo = path.front().p, hi = lo;
+        for (auto &f : path) {
+            lo = min(lo, f.p);
+            hi = max(hi, f.p);
+        }
+        for (auto &[f, k] : props) {
+            lo = min(lo, f.p);
+            hi = max(hi, f.p);
+        }
+        center = (lo + hi) * .5f;
+        center.y = 0;
+        half = (hi - lo) * .5f;
+        spacing = (std::max(half.x, half.z) + 1000) / 130;
+        heights.reserve(261 * 261);
+        for (int i = -130; i <= 130; i++)
+            for (int j = -130; j <= 130; j++) {
+                vec2 q = vec2(i, j) * spacing;
+                float d = glm::length(max(abs(q) - vec2(half.x, half.z), vec2(0)));
+                float h = 164 + 119 * simplex(q * .005f) + 39 * simplex(q * .017f) + 13 * simplex(q * .041f) +
+                          6 * simplex(q * .12f);
+                vec2 world=q+vec2(center.x,center.z);
+                ivec2 cell=round(world/tileSize)+vec2(gridSize/2);
+                vec2 offset=world-(vec2(cell)-vec2(gridSize/2))*tileSize;
+                float hill=layout.get(cell).kind=='E'?14*(1-smoothstep(0.f,58.f,glm::length(offset))):0;
+                heights.push_back(turf + hill + smoothstep(190.f, 550.f, d) * std::max(8.f, h));
+            }
+    }
+    vec3 vertex(int i, int j) const {
+        return center + vec3(i * spacing, heights[(i + 130) * 261 + j + 130], j * spacing);
+    }
+    // Match the diagonal of the two triangles used to draw each terrain cell.
+    float ground(vec3 p) const {
+        vec2 q = clamp(vec2(p.x - center.x, p.z - center.z) / spacing, -130.f, 129.999f);
+        ivec2 i = floor(q);
+        vec2 uv = q - vec2(i);
+        float a = vertex(i.x, i.y).y, d = vertex(i.x + 1, i.y + 1).y;
+        float edge = uv.x > uv.y ? vertex(i.x + 1, i.y).y : vertex(i.x, i.y + 1).y;
+        return a * (1 - std::max(uv.x, uv.y)) + edge * abs(uv.x - uv.y) + d * std::min(uv.x, uv.y);
     }
     Frame sample(float s) const {
         auto it =
@@ -80,11 +205,47 @@ struct Course {
         if (it == path.end())
             return path.back();
         const Frame &a = it[-1], &b = *it;
+        if (b.separate)
+            return b;
         float t = (s - a.s) / (b.s - a.s);
         Frame out{mix(a.p, b.p, t), normalize(mix(a.f, b.f, t)), mix(a.r, b.r, t), s};
         out.heading = mix(a.heading, b.heading, t);
+        out.kind = b.kind;
+        out.phase = mix(a.phase > b.phase ? 0.f : a.phase, b.phase, t);
         out.r = normalize(out.r - out.f * dot(out.r, out.f));
         return out;
+    }
+    bool project(vec3 p, float &s, float &x, int &span) const {
+        float best = 6.01f;
+        bool found = false;
+        int section = 0;
+        for (size_t i = 1; i < path.size(); i++) {
+            const Frame &a = path[i - 1], &b = path[i];
+            if (b.separate) {
+                ++section;
+                continue;
+            }
+            if (a.up().y < .8f || std::min(a.p.y, b.p.y) > 2.2f)
+                continue;
+            vec3 delta = p - a.p;
+            if (abs(delta.x) > 12 || abs(delta.z) > 12)
+                continue;
+            float along = dot(delta, a.f);
+            if (along < -.1f || along > b.s - a.s + .1f)
+                continue;
+            float at = clamp(a.s + along, a.s, b.s);
+            Frame f = sample(at);
+            float lateral = dot(p - f.p, f.r);
+            float height = dot(p - f.p, f.up());
+            if (abs(height) > .55f || abs(lateral) >= best)
+                continue;
+            best = abs(lateral);
+            s = at;
+            x = lateral;
+            span = section;
+            found = true;
+        }
+        return found;
     }
 };
 enum class State { Driving, Falling, Crashed, Finished };
@@ -96,12 +257,19 @@ struct Race {
     vec3 velocity{}, cameraOffset{};
     quat initialRotation{1, 0, 0, 0};
     float elapsed = 0, side = 0;
+    bool grass = false, jumping = false;
+    int span = 0;
+    float jumpY = 0, vertical = 0, travel = 0;
 
     Frame pose(const Course &track) const {
-        if (state == State::Falling || state == State::Crashed)
+        if (state == State::Falling || state == State::Crashed || grass)
             return body;
         Frame road = track.sample(s);
         road.p += road.r * x;
+        if (jumping) {
+            road.p.y = jumpY;
+            road.f = normalize(cross(Y, road.r) * v + Y * vertical);
+        }
         return road.turned(yaw - road.heading);
     }
 
@@ -144,10 +312,11 @@ struct Race {
 
         // Intersect the lower road deck before the valley floor, including the loop's exit ramp.
         Frame ground;
-        ground.p = {center.x, -1.25f, center.z};
+        ground.p = {center.x, turf, center.z};
         for (size_t i = 1; i < track.path.size(); ++i) {
             Frame a = track.path[i - 1];
-            if (a.up().y < .15f || dot(velocity, a.up()) >= 0)
+            if (track.path[i].separate || (a.kind == 'J' && a.phase >= .375f && a.phase < .625f) ||
+                a.up().y < .15f || dot(velocity, a.up()) >= 0)
                 continue;
             vec3 delta = center - a.p;
             float along = dot(delta, a.f), height = dot(delta, a.up());
@@ -162,6 +331,57 @@ struct Race {
             crash(ground, 0);
     }
 
+    void leaveRoad(const Course &track, const Frame &a) {
+        body = pose(track);
+        if (body.p.y > .65f || a.up().y < .78f || jumping) {
+            velocity = body.f * v + a.up() * 1.8f;
+            cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
+            state = State::Falling;
+            return;
+        }
+        grass = true;
+        body.p.y = turf;
+        body.f = normalize(vec3(body.f.x, 0, body.f.z));
+        body.r = cross(body.f, Y);
+    }
+    void offRoad(const Course &track, float dt, float gas, float brake, float steer) {
+        v = clamp(v + dt * (gas * 7 - brake * 16 - 2.2f - .014f * v * v), 0.f, 66.f);
+        body = body.turned(steer * .9f * dt);
+        vec3 before = body.p;
+        body.p += body.f * (v * dt);
+        body.p.y = track.ground(body.p);
+        if (body.p.y - before.y > v * dt * .55f || abs(body.p.x - track.center.x) > track.spacing * 129 ||
+            abs(body.p.z - track.center.z) > track.spacing * 129) {
+            body.p = before;
+            v = 0;
+        }
+        for (auto &[prop, kind] : track.props) {
+            if(kind=='E')continue;
+            vec3 d = body.p - prop.p;
+            float width = kind == 'W' ? 64 : kind == 'G' ? 17 : kind == 'Y' ? 9 : 2;
+            float depth = kind == 'W' ? 64 : kind == 'G' ? 8 : kind == 'Y' ? 9 : 2;
+            if (abs(dot(d, prop.r)) > width || abs(dot(d, prop.f)) > depth)
+                continue;
+            if (kind == 'W' || v >= 20) {
+                crash(body, dot(d, body.r) > 0 ? -1 : 1);
+                return;
+            }
+            if (dot(body.f, d) < 0) {
+                body.p = before;
+                v = 0;
+            }
+        }
+        if (track.project(body.p, s, x, span)) {
+            Frame road = track.sample(s);
+            yaw = road.heading + std::atan2(dot(body.f, road.r), dot(body.f, road.f));
+            grass = false;
+        }else{
+            vec3 forward=normalize(vec3(body.f.x,0,body.f.z));
+            float incline=(track.ground(body.p+forward)-track.ground(body.p-forward))*.5f;
+            body.f=normalize(forward+Y*incline);
+            body.r=normalize(cross(body.f,Y));
+        }
+    }
     void step(const Course &track, float dt, float gas, float brake, float steer) {
         if (state == State::Falling)
             return fall(track, dt);
@@ -170,38 +390,72 @@ struct Race {
         if (state == State::Finished || (v == 0 && gas == 0 && s == 0))
             return;
         time += dt;
-        Frame a = track.sample(s), b = track.sample(s + 1);
-        v = clamp(v + dt * (gas * 13.f - brake * 24.f - .0038f * v * v - 1.f - 9.81f * a.f.y), 0.f, 66.f);
+        travel += v * dt;
+        if (grass)
+            return offRoad(track, dt, gas, brake, steer);
+        auto limits = track.spans[span];
+        Frame a = track.sample(s), b = track.sample(std::min(s + 1, limits.y));
+        float grip = a.kind == 'I' ? .42f : a.kind == 'D' ? .76f : 1.f;
+        if (!jumping)
+            v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
+                      0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
-        yaw += steer * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
+        if (!jumping)
+            yaw += steer * grip * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
         float angle = yaw - a.heading;
         float curvature = (b.heading - a.heading) / std::max(.01f, b.s - a.s);
         float progress = v * cos(angle) / (1 - x * curvature);
         x += v * sin(angle) * dt;
-        float edge = 4.9f - 1.65f * abs(sin(angle));
-        if (abs(x) >= edge) {
+        if (a.kind == 'J' && !jumping && a.phase >= .375f && a.phase < .625f) {
+            jumping = true;
+            jumpY = a.p.y;
+            vertical = progress * a.f.y;
+        }
+        if (jumping) {
+            vertical -= 9.81f * dt;
+            jumpY += vertical * dt;
+            if (a.phase >= .625f || a.kind != 'J') {
+                if (jumpY < a.p.y - .6f) {
+                    body = pose(track);
+                    crash(a, 1);
+                    return;
+                }
+                if (jumpY <= a.p.y)
+                    jumping = false;
+            } else if (jumpY < .1f) {
+                body = pose(track);
+                crash(body, 1);
+                return;
+            }
+        }
+        bool wallHit = (a.kind == 'T' || a.kind == 'P') && abs(x) > 4.94f;
+        if (a.kind == 'Z')
+            for (auto &[obstacle, kind] : track.props)
+                if (kind == 'Z' && distance(a.at(x, 0), obstacle.p) < 2.2f)
+                    wallHit = true;
+        if (wallHit) {
             float wall = sign(x);
-            x = wall * edge;
             if (v >= 20.f) {
                 body = pose(track);
                 a.p += a.r * x;
-                crash(a, wall);
+                crash(a, wall == 0 ? 1 : wall);
                 return;
             }
-            if (wall * sin(angle) > 0) {
-                v = progress = 0;
-            }
+            v = std::min(v, 4.f);
+            if (a.kind != 'Z')
+                x = wall * 4.94f;
         }
+        if (abs(x) > 6)
+            return leaveRoad(track, a);
         float normalForce = progress * progress * dot(b.f - a.f, a.up()) + 9.81f * a.up().y;
-        if ((a.up().y < 0 && normalForce < 0) || (abs(a.f.y) > .8f && v < .5f)) {
-            body = pose(track);
-            velocity = body.f * v + a.up() * 1.8f;
-            cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
-            state = State::Falling;
-            return;
-        }
-        s = clamp(s + progress * dt, 0.f, track.length());
-        if (s >= track.length())
+        if ((a.kind == 'Q' && a.up().y < 0 && v < 19) ||
+            (a.kind == 'O' && ((a.up().y < 0 && normalForce < 0) || (abs(a.f.y) > .8f && v < .5f))))
+            return leaveRoad(track, a);
+        float next = s + progress * dt;
+        s = clamp(next, limits.x, limits.y);
+        if (span == 0 && next >= limits.y)
             state = State::Finished;
+        else if (next < limits.x || next > limits.y)
+            leaveRoad(track, a);
     }
 };

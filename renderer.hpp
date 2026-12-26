@@ -17,5 +17,5 @@ struct Renderer {
     Renderer(bool hidden);
     ~Renderer();
     void upload(const Mesh &);
-    void draw(const Camera &, const Mesh &);
+    void draw(const Camera &, const Mesh &, bool showWorld = true);
 };

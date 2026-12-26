@@ -430,7 +430,7 @@ void Renderer::upload(const Mesh &mesh) {
     mapped = static_cast<Vertex *>(ptr);
     std::copy(mesh.begin(), mesh.end(), mapped);
 }
-void Renderer::draw(const Camera &camera, const Mesh &car) {
+void Renderer::draw(const Camera &camera, const Mesh &car, bool showWorld) {
     if (car.size() > spare)
         throw std::runtime_error("Dynamic mesh too large");
     std::copy(car.begin(), car.end(), mapped + staticCount);
@@ -457,6 +457,8 @@ void Renderer::draw(const Camera &camera, const Mesh &car) {
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
     for (auto target : {&shadow, &scene}) {
         bool depth = target == &shadow;
+        if (depth && !showWorld)
+            continue;
         Camera cam = camera;
         cam.center.w = depth;
         VkClearValue clear[2]{};
@@ -477,7 +479,8 @@ void Renderer::draw(const Camera &camera, const Mesh &car) {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(cam), &cam);
-        vkCmdDraw(cmd, staticCount + car.size(), 1, 0, 0);
+        if (showWorld)
+            vkCmdDraw(cmd, staticCount + car.size(), 1, 0, 0);
         if (!depth)
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         vkCmdEndRenderPass(cmd);

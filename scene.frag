@@ -5,9 +5,10 @@ layout(location=2) in vec3 albedo;
 layout(location=3) flat in float mat;
 layout(location=4) in vec3 light;
 layout(location=0) out vec4 result;
-layout(push_constant) uniform View { mat4 vp; vec4 eye,center; } cam;
+layout(push_constant) uniform View { mat4 vp; vec4 eye,center,effects; } cam;
 layout(binding=0) uniform sampler2DShadow shadowMap;
 layout(binding=1) uniform sampler2D pine;
+layout(binding=2) uniform sampler2D mirrorMap;
 const vec3 sun=normalize(vec3(-.65,.54,-.82));
 float hash(vec2 v){
     vec3 q=fract(v.xyx*vec3(.1031,.1030,.0973));
@@ -39,7 +40,33 @@ float visibility(vec3 N){
         value+=texture(shadowMap,coord+vec3(vec2(i,j)/2048.,0));
     return mix(value/9.,1.,smoothstep(.83,1.,edge));
 }
+float seams(vec2 uv){
+    vec2 cell=floor(uv),f=fract(uv);
+    float nearest=4.,second=4.;
+    for(int x=-1;x<=1;x++)for(int y=-1;y<=1;y++){
+        vec2 offset=vec2(x,y);
+        vec2 delta=offset+.12+.76*vec2(hash(cell+offset),hash(cell+offset+41.))-f;
+        float d=dot(delta,delta);
+        second=min(second,max(nearest,d));
+        nearest=min(nearest,d);
+    }
+    return sqrt(second)-sqrt(nearest);
+}
+vec3 reflected(vec3 R,vec2 slope){
+    vec4 clip=cam.vp*vec4(p,1);
+    vec2 coord=clip.xy/clip.w*.5+.5;
+    vec2 shift=vec2(dot(cam.vp[0].xy,slope),dot(cam.vp[2].xy,slope));
+    vec3 sampleColor=texture(mirrorMap,clamp(coord+shift,.001,.999)).rgb;
+    vec2 border=min(coord,1.-coord);
+    return mix(sky(R),sampleColor*sampleColor*4.,smoothstep(0.,.04,min(border.x,border.y)));
+}
 void main(){
+    if(cam.center.w<0. && mat>=0. && (p.y<=.012 || mat==7. || mat==8.))discard;
+    if(mat==12.){
+        float mask=1.-smoothstep(.12,1.,length(n.xy)+.5*(fbm(n.xy*3.+albedo.z)-.5));
+        result=vec4(mix(vec3(.64,.44,.27),vec3(.89,.74,.56),albedo.y),mask*albedo.x);
+        return;
+    }
     vec3 V=normalize(cam.eye.xyz-p);
     float dist=length(cam.eye.xyz-p);
     vec3 c;
@@ -62,9 +89,52 @@ void main(){
         }
         if(mat==2.){
             float patches=fbm(uv*.064);
-            base*=.45+patches+.45*noise(uv*8.);
+            base=mix(base*.68,vec3(.25,.238,.082),smoothstep(.3,.78,fbm(uv*.014)));
+            base*=.31+patches+.43*noise(uv*8.)+.33*noise(uv*48.);
             base=mix(base,vec3(.24,.203,.174)*(.32+fbm(uv*.22)),smoothstep(.15,.52,1.-N.y));
             base=mix(base,vec3(.89,.91,.94),smoothstep(154.,207.,p.y+patches*76.)*smoothstep(.5,.86,N.y));
+        }
+        if(mat==7.){
+            float t=cam.effects.x;
+            vec2 q=uv*vec2(.57,1.12);
+            vec2 swell=vec2(sin(q.x+q.y+t*1.4)+sin(q.y*2.-t),cos(q.y-q.x*.6+t*1.3));
+            vec2 ripples=vec2(fbm(q*3.+vec2(t*.75,t*.31)),fbm(q*4.-vec2(t*.61,t*.54)))-.5;
+            vec2 slope=.026*swell+.29*ripples+.032*(noise(q*26.+t)-.5);
+            N=normalize(vec3(slope.x,1.,slope.y));
+            float shore=smoothstep(0.,7.,albedo.x+1.4*(noise(uv*.9)-.5));
+            base=mix(vec3(.061,.22,.175),vec3(.008,.063,.083),shore);
+            base+=vec3(.39,.46,.42)*(1.-smoothstep(.0,.55,albedo.x+noise(uv*3.)*.6-.28));
+        }
+        if(mat==8.){
+            vec2 q=uv+vec2(fbm(uv*1.5),fbm(uv*2.1+17.))*.29;
+            float crack=seams(q*.58);
+            float fissure=1.-smoothstep(.002,.016,crack);
+            float frost=smoothstep(.47,.78,fbm(q*.42)+noise(uv*22.)*.11);
+            float powder=smoothstep(3.6,6.,abs(albedo.x)+noise(uv*1.7));
+            base=mix(vec3(.032,.129,.19),vec3(.41,.72,.83),frost);
+            base+=vec3(.6,.84,.97)*(fissure*.69+powder*.81+.16*exp(-crack*20.));
+            N=normalize(N+.033*vec3(noise(uv*7.)-.5,0.,noise(uv*8.+19.)-.5));
+        }
+        if(mat==9.){
+            vec2 road=albedo.xy;
+            float grain=noise(uv*100.);
+            float rut=abs(abs(road.x+.14*(noise(vec2(road.y*.29,0.))-.5))-1.);
+            float tire=1.-smoothstep(.1,.37,rut);
+            float stones=smoothstep(.71,.93,noise(uv*23.));
+            base=mix(vec3(.106,.042,.018),vec3(.375,.191,.081),fbm(uv*.82));
+            base*=.51+.48*grain+.42*noise(road*vec2(15.,.88));
+            base=mix(base,base*.49,tire*(.65+.35*step(.5,fract(road.y*7.+road.x*2.))));
+            base+=vec3(.12,.095,.068)*stones;
+            N=normalize(N+vec3(noise(uv*31.)-.5,0.,grain-.5)*(.25+stones*.45));
+        }
+        if(mat==10.){
+            float joints=step(.987,fract((p.x+p.z)*.25))+step(.978,fract(p.y*.67));
+            base*=(.58+.48*fbm(uv*.75)+.27*noise(uv*63.))*(1.-.29*joints);
+            base*=.53+.47*smoothstep(0.,1.7,p.y);
+        }
+        if(mat==11.){
+            base*=.42+fbm(uv*.75)+.33*noise(uv*13.);
+            base*=.55+.45*smoothstep(.0,.09,seams(uv*1.2));
         }
         float diffuse=max(0.,dot(N,sun)), shade=visibility(N);
         vec3 ambient=mix(vec3(.14,.117,.1),vec3(.37,.48,.66),N.y*.5+.5);
@@ -78,10 +148,22 @@ void main(){
             c+=direct*pow(max(dot(R,sun),0.),210.)*3.;
         }
         if(mat==1.)c+=direct*(.028+.23*fresnel)*pow(max(dot(R,sun),0.),18.);
+        if(mat==7.||mat==8.){
+            bool water=mat==7.;
+            vec3 env=reflected(R,N.xz*(water?.33:.14));
+            float gloss=water?.25:.47*(1.-smoothstep(.22,.74,base.b));
+            c=mix(c,env,mix(gloss,.95,fresnel));
+            c+=direct*pow(max(dot(R,sun),0.),water?360.:125.)*2.8;
+        }
+        if(mat==10.)c+=base*vec3(.31,.23,.12)*(.6+.4*cos((p.x+p.z)*.7854))*(1.-shade);
         if(mat==5.)c=base*4.;
         if(mat==6.)c=base*(vec3(.57,.65,.77)+direct*.39);
         float fog=1.-exp(-dist*(cam.eye.w<0.?.00012:.00104));
         c=mix(c,vec3(.77,.83,.91)+vec3(.51,.29,.12)*pow(max(dot(-V,sun),0.),5.),fog);
+    }
+    if(cam.center.w<0.){
+        result=vec4(sqrt(clamp(c*.25,0.,1.)),1.);
+        return;
     }
     c*=.84;
     c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);

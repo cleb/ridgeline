@@ -17,13 +17,15 @@ ImGui_ImplVulkanH_Window swap;
 VkPipelineLayout layout;
 VkDescriptorSetLayout setLayout;
 VkDescriptorPool pool;
-VkDescriptorSet set;
+VkDescriptorSet set, reflectedSet;
+VkPipeline particles;
 VkSampler sampler;
 VkImage pine;
 VkDeviceMemory pineMemory;
 VkImageView pineView;
 VkSampler pineSampler;
 constexpr int resolution = 2048;
+constexpr VkExtent2D mirrorSize{768, 432};
 void check(VkResult r) {
     if (r < 0)
         throw std::runtime_error("Vulkan error " + std::to_string(r));
@@ -61,15 +63,15 @@ struct Target {
         vkDestroyImage(device, msColor, nullptr);
         vkFreeMemory(device, msMemory, nullptr);
     }
-    void create(bool shadow, uint32_t w, uint32_t h) {
+    void create(bool shadow, uint32_t w, uint32_t h, bool mirror = false) {
         VkImageCreateInfo im{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
         im.imageType = VK_IMAGE_TYPE_2D;
         im.format = VK_FORMAT_D32_SFLOAT;
         im.extent = {w, h, 1};
-        bool multisample = !shadow && samples != VK_SAMPLE_COUNT_1_BIT;
+        bool multisample = !shadow && !mirror && samples != VK_SAMPLE_COUNT_1_BIT;
         uint32_t count = shadow ? 1 : multisample ? 3 : 2;
         im.mipLevels = im.arrayLayers = 1;
-        im.samples = shadow ? VK_SAMPLE_COUNT_1_BIT : samples;
+        im.samples = multisample ? samples : VK_SAMPLE_COUNT_1_BIT;
         im.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
         if (shadow)
             im.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
@@ -84,10 +86,12 @@ struct Target {
         iv.format = im.format;
         iv.subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1};
         check(vkCreateImageView(device, &iv, nullptr, &view));
-        if (multisample) {
+        if (multisample || mirror) {
             auto colorInfo = im;
             colorInfo.format = swap.SurfaceFormat.format;
             colorInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+            if (mirror)
+                colorInfo.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
             check(vkCreateImage(device, &colorInfo, nullptr, &msColor));
             vkGetImageMemoryRequirements(device, msColor, &req);
             msMemory = allocate(req, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -110,7 +114,8 @@ struct Target {
             att[0].finalLayout = shadow ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL
                                         : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             att[1].format = swap.SurfaceFormat.format;
-            att[1].finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+            att[1].finalLayout =
+                mirror ? VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL : VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             VkAttachmentReference z{0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL},
                 color{1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
             VkAttachmentReference resolve{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
@@ -141,22 +146,26 @@ struct Target {
             rp.pAttachments = att;
             rp.subpassCount = 1;
             rp.pSubpasses = &sub;
-            if (shadow) {
+            if (mirror) {
+                dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+                dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            }
+            if (shadow || mirror) {
                 rp.dependencyCount = 1;
                 rp.pDependencies = &dep;
             }
             check(vkCreateRenderPass(device, &rp, nullptr, &pass));
         }
-        frames.resize(shadow ? 1 : swap.ImageCount);
+        frames.resize(shadow || mirror ? 1 : swap.ImageCount);
         for (size_t i = 0; i < frames.size(); ++i) {
             auto back = shadow ? VK_NULL_HANDLE : swap.Frames[i].BackbufferView;
-            VkImageView views[] = {view, multisample ? msView : back, back};
+            VkImageView views[] = {view, multisample || mirror ? msView : back, back};
             VkFramebufferCreateInfo fb{
                 VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, nullptr, 0, pass, count, views, w, h, 1};
             check(vkCreateFramebuffer(device, &fb, nullptr, &frames[i]));
         }
     }
-} scene, shadow;
+} scene, shadow, reflection;
 VkBuffer buffer;
 VkDeviceMemory memory;
 Vertex *mapped;
@@ -261,25 +270,33 @@ void pipelines() {
     makePine();
     VkDescriptorSetLayoutBinding bindings[] = {
         {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
-        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
-    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 2,
+        {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+        {2, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr}};
+    VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, nullptr, 0, 3,
                                        bindings};
     check(vkCreateDescriptorSetLayout(device, &dl, nullptr, &setLayout));
-    VkDescriptorPoolSize size{bindings[0].descriptorType, 2};
-    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 1, 1, &size};
+    VkDescriptorPoolSize size{bindings[0].descriptorType, 6};
+    VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO, nullptr, 0, 2, 1, &size};
     check(vkCreateDescriptorPool(device, &dp, nullptr, &pool));
     VkDescriptorSetAllocateInfo sa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, nullptr, pool, 1,
                                    &setLayout};
     check(vkAllocateDescriptorSets(device, &sa, &set));
+    check(vkAllocateDescriptorSets(device, &sa, &reflectedSet));
     VkSamplerCreateInfo sm{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     sm.minFilter = sm.magFilter = VK_FILTER_LINEAR;
     sm.compareEnable = true;
     sm.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     check(vkCreateSampler(device, &sm, nullptr, &sampler));
-    VkDescriptorImageInfo images[] = {{sampler, shadow.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                      {pineSampler, pineView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
+    VkDescriptorImageInfo images[] = {
+        {sampler, shadow.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {pineSampler, pineView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
+        {pineSampler, reflection.msView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
     VkWriteDescriptorSet write{
-        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 2, bindings[0].descriptorType, images};
+        VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, nullptr, set, 0, 0, 3, bindings[0].descriptorType, images};
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    // Never sample the mirror while writing to it.
+    images[2] = images[1];
+    write.dstSet = reflectedSet;
     vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     VkPushConstantRange range{VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Camera)};
     VkPipelineLayoutCreateInfo pl{
@@ -326,9 +343,9 @@ void pipelines() {
     info.pColorBlendState = &blend;
     info.pDynamicState = &dyn;
     info.layout = layout;
-    for (auto target : {&scene, &shadow}) {
+    for (auto target : {&scene, &reflection, &shadow}) {
         ms.rasterizationSamples = target == &scene ? samples : VK_SAMPLE_COUNT_1_BIT;
-        blend.attachmentCount = target == &scene ? 1 : 0;
+        blend.attachmentCount = target == &shadow ? 0 : 1;
         if (target == &shadow) {
             vkDestroyShaderModule(device, stages[1].module, nullptr);
             stages[1].module = shader(SHADERS "depth.frag.spv");
@@ -336,6 +353,16 @@ void pipelines() {
         info.stageCount = 2;
         info.renderPass = target->pass;
         check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &target->pipeline));
+        if (target == &scene) {
+            ds.depthWriteEnable = false;
+            ba.blendEnable = true;
+            ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+            ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+            ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+            check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &info, nullptr, &particles));
+            ds.depthWriteEnable = true;
+            ba.blendEnable = false;
+        }
     }
     for (auto &s : stages)
         vkDestroyShaderModule(device, s.module, nullptr);
@@ -396,6 +423,7 @@ Renderer::Renderer(bool hidden) {
     glfwGetFramebufferSize(window, &w, &h);
     resize(w, h);
     shadow.create(true, resolution, resolution);
+    reflection.create(false, mirrorSize.width, mirrorSize.height, true);
     pipelines();
     ImGui::CreateContext();
     ImGui::GetIO().IniFilename = nullptr;
@@ -430,10 +458,11 @@ void Renderer::upload(const Mesh &mesh) {
     mapped = static_cast<Vertex *>(ptr);
     std::copy(mesh.begin(), mesh.end(), mapped);
 }
-void Renderer::draw(const Camera &camera, const Mesh &car, bool showWorld) {
-    if (car.size() > spare)
+void Renderer::draw(const Camera &camera, const Mesh &car, bool showWorld, const Mesh &dust) {
+    if (car.size() + dust.size() > spare)
         throw std::runtime_error("Dynamic mesh too large");
     std::copy(car.begin(), car.end(), mapped + staticCount);
+    std::copy(dust.begin(), dust.end(), mapped + staticCount + car.size());
     int w, h;
     glfwGetFramebufferSize(window, &w, &h);
     if (!w || !h)
@@ -455,19 +484,27 @@ void Renderer::draw(const Camera &camera, const Mesh &car, bool showWorld) {
     check(vkBeginCommandBuffer(cmd, &begin));
     VkDeviceSize offset = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &buffer, &offset);
-    for (auto target : {&shadow, &scene}) {
+    bool reflect = showWorld && camera.effects.y > 0;
+    for (auto target : {&shadow, &reflection, &scene}) {
         bool depth = target == &shadow;
-        if (depth && !showWorld)
+        bool mirror = target == &reflection;
+        if ((depth && !showWorld) || (mirror && !reflect))
             continue;
         Camera cam = camera;
-        cam.center.w = depth;
+        cam.center.w = mirror ? -1 : depth;
+        if (mirror) {
+            cam.vp[1] *= -1;
+            cam.eye.y *= -1;
+        }
         VkClearValue clear[2]{};
         clear[0].depthStencil.depth = 1;
-        VkExtent2D extent = depth ? VkExtent2D{resolution, resolution} : VkExtent2D{uint32_t(w), uint32_t(h)};
+        VkExtent2D extent = depth    ? VkExtent2D{resolution, resolution}
+                            : mirror ? mirrorSize
+                                     : VkExtent2D{uint32_t(w), uint32_t(h)};
         VkRenderPassBeginInfo pass{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                    nullptr,
                                    target->pass,
-                                   target->frames[depth ? 0 : swap.FrameIndex],
+                                   target->frames[depth || mirror ? 0 : swap.FrameIndex],
                                    {{0, 0}, extent},
                                    depth ? 1u : 2u,
                                    clear};
@@ -476,12 +513,17 @@ void Renderer::draw(const Camera &camera, const Mesh &car, bool showWorld) {
         vkCmdSetViewport(cmd, 0, 1, &view);
         vkCmdSetScissor(cmd, 0, 1, &pass.renderArea);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, target->pipeline);
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
+        auto descriptor = target == &scene && reflect ? set : reflectedSet;
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &descriptor, 0, nullptr);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                            sizeof(cam), &cam);
         if (showWorld)
             vkCmdDraw(cmd, staticCount + car.size(), 1, 0, 0);
-        if (!depth)
+        if (target == &scene && showWorld && !dust.empty()) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, particles);
+            vkCmdDraw(cmd, dust.size(), 1, staticCount + car.size(), 0);
+        }
+        if (target == &scene)
             ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
         vkCmdEndRenderPass(cmd);
     }
@@ -513,7 +555,8 @@ Renderer::~Renderer() {
     ImGui_ImplGlfw_Shutdown();
     ImGui::DestroyContext();
     freeBuffer();
-    for (auto target : {&scene, &shadow}) {
+    vkDestroyPipeline(device, particles, nullptr);
+    for (auto target : {&scene, &reflection, &shadow}) {
         target->release();
         vkDestroyPipeline(device, target->pipeline, nullptr);
         vkDestroyRenderPass(device, target->pass, nullptr);

@@ -11,11 +11,12 @@ using Mesh = std::vector<Vertex>;
 struct Camera {
     glm::mat4 vp;
     glm::vec4 eye, center;
+    glm::vec4 effects{};
 };
 struct Renderer {
     GLFWwindow *window;
     Renderer(bool hidden);
     ~Renderer();
     void upload(const Mesh &);
-    void draw(const Camera &, const Mesh &, bool showWorld = true);
+    void draw(const Camera &, const Mesh &, bool showWorld = true, const Mesh &dust = {});
 };

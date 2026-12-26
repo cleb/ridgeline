@@ -29,6 +29,167 @@ struct Builder {
 };
 const vec3 black(.009, .012, .016), metal(.29, .33, .36), white(.84, .84, .78), red(.73, .034, .009);
 
+bool visibleReflection(const Course &track, const mat4 &vp) {
+    for (vec3 p : track.reflectors) {
+        int outside = 15;
+        for (float x : {-68.f, 68.f})
+            for (float z : {-68.f, 68.f}) {
+                vec4 q = vp * vec4(p + vec3(x, 0, z), 1);
+                outside &=
+                    (q.x < -q.w ? 1 : 0) | (q.x > q.w ? 2 : 0) | (q.y < -q.w ? 4 : 0) | (q.y > q.w ? 8 : 0);
+            }
+        if (!outside)
+            return true;
+    }
+    return false;
+}
+
+struct Dust {
+    struct Puff {
+        vec3 p, velocity;
+        float age, seed;
+    };
+    std::vector<Puff> puffs;
+    float emission = 0;
+    std::mt19937 generator{931};
+    void update(float dt, const Frame &car, float speed) {
+        for (auto &p : puffs) {
+            p.age += dt;
+            p.p += p.velocity * dt;
+            p.velocity *= exp(-dt * 2.45f);
+        }
+        std::erase_if(puffs, [](const Puff &p) { return p.age > 1.45f; });
+        emission += speed * dt * 1.6f;
+        auto random = [&]() { return std::generate_canonical<float, 20>(generator); };
+        while (emission >= 1) {
+            emission -= 1;
+            for (float side : {-1.f, 1.f}) {
+                vec3 velocity = car.r * (side * (2 + random() * 4.5f)) + Y * (3 + random() * 3.8f) +
+                                car.f * (speed * .56f);
+                float age = emission / (speed * 1.6f);
+                puffs.push_back(
+                    {car.at(side, .24f, -1.56f) + (velocity - car.f * speed) * age, velocity, age, random()});
+            }
+        }
+    }
+    Mesh draw(vec3 eye, vec3 target, vec3 up) const {
+        Mesh mesh;
+        vec3 f = normalize(target - eye), r = normalize(cross(f, up));
+        up = cross(r, f);
+        for (auto &p : puffs) {
+            float size = .46f + p.age * (2.3f + p.seed);
+            float alpha =
+                .49f * (1 - smoothstep(.12f, 1.45f, p.age)) * smoothstep(.4f, 2.f, distance(p.p, eye));
+            for (int j : {0, 1, 2, 2, 1, 3}) {
+                float x = j & 1 ? 1 : -1, y = j & 2 ? 1 : -1;
+                mesh.push_back({p.p + (x * r + y * up) * size, {x, y, 0}, {alpha, p.seed, 17 * p.seed}, 12});
+            }
+        }
+        return mesh;
+    }
+};
+
+void tunnel(Builder &b, const Tunnel &t) {
+    const auto &a = t.axis;
+    constexpr float end = Tunnel::length;
+    auto rock = [&](float x, float z) { return a.at(x, t.roof(x, z), z); };
+    vec3 concrete(.26, .26, .24);
+    // The embankment sits above an open bore; the valley floor remains underneath.
+    for (int x = -60; x < 60; x += 3)
+        for (int z = -56; z < 56; z += 4)
+            b.quad(rock(x, z), rock(x + 3, z), rock(x + 3, z + 4), rock(x, z + 4), {.112, .149, .059}, 2);
+    auto arch = [&](int i, float z, float extra = 0.f) {
+        float angle = piF * i / 24;
+        return a.at((6 + extra) * cos(angle), 3.5f + (4.1f + extra) * sin(angle), z);
+    };
+    for (int i = 0; i < 24; i++) {
+        b.quad(arch(i, -end), arch(i + 1, -end), arch(i + 1, end), arch(i, end), concrete, 10);
+        for (float d : {-1.f, 1.f}) {
+            float z = d * end;
+            auto cap = [&](int j) { return a.at(6 * cos(piF * j / 24), 10.5f, z); };
+            b.quad(arch(i, z), arch(i + 1, z), cap(i + 1), cap(i), concrete, 10);
+            b.quad(arch(i, z), arch(i + 1, z), arch(i + 1, z + d), arch(i, z + d), concrete, 10);
+            b.quad(arch(i, z + d), arch(i + 1, z + d), arch(i + 1, z + d, 1), arch(i, z + d, 1), white, 10);
+            b.quad(arch(i, z + d, 1), arch(i + 1, z + d, 1), arch(i + 1, z, 1), arch(i, z, 1), metal, 10);
+        }
+    }
+    for (float d : {-1.f, 1.f}) {
+        b.box(a, {d * 6.5f, 1.65f, 0}, {1, 3.7f, 114}, concrete, 10);
+        b.box(a, {d * 5.97f, 1.06f, 0}, {.09, .19, 112}, {.82, .33, .032});
+        for (int z = -52; z <= 52; z += 8) {
+            b.box(a, {d * 4.8f, 5.69f, z}, {.34, .25, 3.8}, black);
+            b.box(a, {d * 4.74f, 5.54f, z}, {.28, .09, 3.55}, {1, .78, .48}, 5);
+            b.box(a, {d * 5.91f, .53f, z}, {.12, .14, .32}, {1, .39, .04}, 5);
+        }
+        for (float face : {-end, end}) {
+            auto foot = [&](float x) {
+                return a.at(d * x, turf, face + sign(face) * 10 * smoothstep(10.f, 25.f, x));
+            };
+            for (int x = 6; x < 60; x += 3)
+                b.quad(foot(x), foot(x + 3), rock(d * (x + 3), face), rock(d * x, face),
+                       x < 12 ? concrete : vec3(.21, .173, .127), x < 12 ? 10 : 11);
+            b.box(a, {d * 7.5f, 4.9f, face}, {1.45, 10.2, 1.4}, concrete, 10);
+            for (int i = 0; i < 6; i++)
+                b.box(a, {d * 6.54f, .34f + i * .55f, face}, {1.05, .54, 2.04},
+                      i % 2 ? black : vec3(.91, .56, .035));
+        }
+    }
+    for (float z : {-end, end})
+        b.box(a, {0, 10.25, z}, {23, .58, 1.8}, metal, 10);
+}
+
+void water(Builder &b, const Course &track, vec3 center) {
+    // Only exposed sides get a shallow fringe. Interior edges share exact world coordinates.
+    auto shore = [&](vec3 axis) {
+        vec3 next = center + axis * tileSize;
+        return std::find(track.lakes.begin(), track.lakes.end(), next) == track.lakes.end();
+    };
+    bool west = shore({-1, 0, 0}), east = shore({1, 0, 0}), north = shore({0, 0, -1}),
+         south = shore({0, 0, 1});
+    auto vertex = [&](float x, float z) {
+        float depth =
+            std::min({west ? x + 68 : 9, east ? 68 - x : 9, north ? 68 + z : 9, south ? 68 - z : 9, 9.f});
+        return Vertex{center + vec3(x, 0, z), Y, {depth, 0, 0}, 7};
+    };
+    float offsets[] = {-68, -59, 59, 68};
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++) {
+            float x = offsets[i], X = offsets[i + 1], z = offsets[j], Z = offsets[j + 1];
+            b.mesh.insert(b.mesh.end(), {vertex(x, z), vertex(X, z), vertex(X, Z), vertex(x, z), vertex(X, Z),
+                                         vertex(x, Z)});
+        }
+    // Irregular banks and reeds only on the perimeter, never between water cells.
+    for (auto dir : directions) {
+        vec3 out(dir.x, 0, dir.y);
+        if (!shore(out))
+            continue;
+        vec3 along = cross(out, Y);
+        auto edge = [&](float s, float inset, float y) {
+            return center + out * (68 - inset) + along * s + Y * y;
+        };
+        auto lip = [&](float s) {
+            vec3 p = edge(s, 0, 0);
+            float r = simplex(vec2(p.x, p.z) * .11f);
+            return edge(s, .68f + r * .54f, .12f + .075f * r);
+        };
+        for (int i = -68; i < 68; i++) {
+            vec3 left = lip(i), right = lip(i + 1);
+            vec3 bank0 = edge(i, 0, .09f), bank1 = edge(i + 1, 0, .09f);
+            b.quad(edge(i, -1.8f, -.4f), edge(i + 1, -1.8f, -.4f), bank1, bank0, {.12, .135, .053}, 2);
+            b.quad(bank0, bank1, right, left, {.12, .135, .053}, 2);
+            b.quad(left, right, edge(i + 1, 1.9f, -.17f), edge(i, 1.9f, -.17f), {.21, .164, .095}, 11);
+            if (simplex(vec2(left.x, left.z) * .21f) < .19f)
+                continue;
+            for (int j = 0; j < 7; j++) {
+                float h = .42f + .34f * sin(i * 45.f + j * 27.f);
+                vec3 root = mix(left, right, j / 7.f) - out * h - Y * .17f;
+                b.tri(root - along * .065f, root + along * .065f, root + Y * (h + .26f) + along * (h - .37f),
+                      {.14f + h * .09f, .17f + h * .11f, .041f});
+            }
+        }
+    }
+}
+
 Mesh world(const Course &track) {
     Builder b;
     b.box({}, vec3(0), vec3(1000), white, -1);
@@ -53,6 +214,12 @@ Mesh world(const Course &track) {
             }
         }
     };
+    for (auto &bore : track.tunnels)
+        for (int i = 0; i < 63; i++) {
+            float x = (rand() * 2 - 1) * 54, z = (rand() * 2 - 1) * 47;
+            if (abs(x) > 12 || abs(z) < 27)
+                tree(bore.axis.at(x, bore.roof(x, z), z));
+        }
     for (int i = 0; i < 4400; i++) {
         float x = (rand() * 2 - 1) * (track.half.x + 410), z = (rand() * 2 - 1) * (track.half.z + 410);
         if (abs(x) > track.half.x + 140 || abs(z) > track.half.z + 140) {
@@ -61,11 +228,13 @@ Mesh world(const Course &track) {
             tree(p);
         }
     }
+    for (auto &bore : track.tunnels)
+        tunnel(b, bore);
     for (auto &[a, k] : track.props) {
         if (k == 'F') {
             tree(a.p);
         } else if (k == 'W') {
-            b.box(a, {0, -.11, 0}, {128, .14, 128}, {.018, .15, .26}, 4);
+            water(b, track, a.p);
         } else if (k == 'Y') {
             b.box(a, {0, 4, 0}, {16, 8, 16}, white);
             b.box(a, {0, 8, 0}, {18, .75, 18}, red);
@@ -99,23 +268,52 @@ Mesh world(const Course &track) {
         auto strip = [&](float x, float y, float X, float Z, vec3 color, float mat = 0) {
             b.quad(a.at(x, y), a.at(X, Z), c.at(X, Z), c.at(x, y), color, mat);
         };
-        vec3 asphalt = c.kind == 'D'   ? vec3(.32, .156, .058)
-                       : c.kind == 'I' ? vec3(.39, .61, .76)
-                                       : vec3(.067, .074, .081);
-        strip(-6, 0, 6, 0, asphalt, c.kind == 'I' ? 3 : 1);
+        bool loose = c.kind == 'D' || c.kind == 'I';
+        float width = c.kind == 'Q' ? 6 + 1.5f * smoothstep(0.f, .12f, std::min(c.phase, 1 - c.phase)) : 6;
+        float prevWidth =
+            c.kind == 'Q' ? 6 + 1.5f * smoothstep(0.f, .12f, std::min(a.phase, 1 - a.phase)) : 6;
+        if (loose) {
+            // Interpolate lateral distance and arc length for continuous tire ruts on bends.
+            for (auto [f, x] : {std::pair{a, -6.f}, {a, 6.f}, {c, 6.f}, {a, -6.f}, {c, 6.f}, {c, -6.f}})
+                b.mesh.push_back({f.at(x, 0), f.up(), {x, f.s, 0}, c.kind == 'I' ? 8.f : 9.f});
+        } else if (c.kind == 'Q') {
+            // Subdivide the twisting deck to keep the centerline on the driving surface.
+            auto point = [](const Frame &f, float x) {
+                return Vertex{f.at(x, 0), f.up(), vec3(.067, .074, .081), 1};
+            };
+            for (int j = -6; j < 6; j++) {
+                float l = j / 6.f, r = (j + 1) / 6.f;
+                auto p0 = point(a, l * prevWidth), p1 = point(a, r * prevWidth), p2 = point(c, r * width),
+                     p3 = point(c, l * width);
+                b.mesh.insert(b.mesh.end(), {p0, p1, p2, p0, p2, p3});
+            }
+        } else
+            b.quad(a.at(-prevWidth, 0), a.at(prevWidth, 0), c.at(width, 0), c.at(-width, 0),
+                   vec3(.067, .074, .081), 1);
         if (a.p.y > .05f || c.p.y > .05f)
-            strip(-6, -.48, 6, -.48, vec3(.14, .16, .17));
-        if (c.kind == 'T')
-            strip(-6, 6, 6, 6, metal);
-        if (int(a.s / 4) % 3 == 1)
+            b.quad(a.at(-prevWidth, -.48), a.at(prevWidth, -.48), c.at(width, -.48), c.at(-width, -.48),
+                   vec3(.14, .16, .17));
+        if (!loose && c.kind != 'Q' && int(a.s / 4) % 3 == 1)
             strip(-.07, .021, .07, .021, white);
         for (float d : {-1.f, 1.f}) {
+            if (loose) {
+                if (int(a.s / 16) != int(c.s / 16)) {
+                    b.box(a, {6.45f * d, .38f, 0}, {.13, .96, .13},
+                          c.kind == 'D' ? white : vec3(.035, .19, .48));
+                    b.box(a, {6.45f * d, .77f, 0}, {.14, .13, .14}, {1, .3, .04}, 5);
+                }
+                continue;
+            }
             strip(d * 5, .018, d * 5.15f, .018, white);
-            strip(d * 5.32f, .035, d * 6, .06, int(a.s / 3) % 2 ? white : red);
-            strip(d * 6, .06, d * 6, -.48, metal);
-            if (c.kind == 'T') {
-                strip(6 * d, 0, 6 * d, 6, metal);
-                strip(5.98f * d, 3, 5.98f * d, 3.14f, {.2, .85, 1}, 5);
+            b.quad(a.at(d * (prevWidth - .68f), .035), a.at(d * prevWidth, .06), c.at(d * width, .06),
+                   c.at(d * (width - .68f), .035), int(a.s / 3) % 2 ? white : red);
+            b.quad(a.at(d * prevWidth, .06), a.at(d * prevWidth, -.48), c.at(d * width, -.48),
+                   c.at(d * width, .06), metal);
+            if (c.kind == 'Q') {
+                strip(.15f * d, .03, .25f * d, .03, {.06, .85, .65}, 5);
+                if (int(a.s / 8) != int(c.s / 8))
+                    b.quad(a.at(d * 1.45f, .045), a.at(d * 1.9f, .045), c.at(d * .5f, .045),
+                           c.at(d * .1f, .045), white);
             }
             if (c.kind == 'P') {
                 for (int j = 0; j < 8; j++) {

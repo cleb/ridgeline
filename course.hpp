@@ -32,11 +32,33 @@ struct Frame {
         return result;
     }
 };
+struct Tunnel {
+    Frame axis;
+    float peak;
+    static constexpr float length = 56, width = 60;
+    float roof(float x, float z) const {
+        float rise = 1 - smoothstep(0.f, length, abs(z));
+        float cover = 1 - smoothstep(9.f, width, abs(x));
+        float rock = 1.4f * simplex(vec2(x, z) * .077f) + .55f * simplex(vec2(x, z) * .23f);
+        return mix(turf, 10.5f + (peak - 10.5f + rock) * rise, cover);
+    }
+    float surface(float x, float z) const {
+        if (abs(z) <= length)
+            return roof(x, z);
+        float apron = 10 * smoothstep(10.f, 25.f, abs(x));
+        if (apron <= 0)
+            return turf;
+        return mix(roof(x, length), turf, clamp((abs(z) - length) / apron, 0.f, 1.f));
+    }
+};
 struct Course {
     std::vector<Frame> path;
     std::vector<int> ends;
     std::vector<vec2> spans;
     std::vector<std::pair<Frame, char>> props;
+    std::vector<Tunnel> tunnels;
+    std::vector<vec3> lakes;
+    std::vector<vec3> reflectors;
     vec3 center{}, half{};
     float spacing = 0;
     std::vector<float> heights;
@@ -49,10 +71,22 @@ struct Course {
         std::uniform_real_distribution<float> scatter(-58, 58);
         for (int i = 0; i < int(layout.tiles.size()); ++i) {
             Tile t = layout.tiles[i];
+            if (t.kind == 'W' || t.kind == 'I' || t.kind == 'i')
+                reflectors.push_back(Layout::center(Layout::cell(i)));
+            if (t.kind == 'T') {
+                Frame axis = Frame{}.turned(t.dir * piF / 2);
+                axis.p = Layout::center(Layout::cell(i));
+                tunnels.push_back({axis, t.height()});
+            }
             if (t.road() || t.kind == '.')
                 continue;
             Frame prop = Frame{}.turned(t.dir * piF / 2);
             prop.p = Layout::center(Layout::cell(i));
+            if (t.kind == 'W') {
+                prop = Frame{};
+                prop.p = Layout::center(Layout::cell(i));
+                lakes.push_back(prop.p);
+            }
             props.push_back({prop, t.kind});
             if (t.kind == 'F') {
                 for (int j = 0; j < 90; j++) {
@@ -84,9 +118,9 @@ struct Course {
                 b.s = path.back().s + distance(b.p, path.back().p);
                 path.push_back(b);
             };
-            int count = c == 'O' ? 192 : c == 'S' || c == 'D' || c == 'I' || c == 'A' ? 34 : 80;
+            int count = c == 'O' || c == 'Q' ? 192 : c == 'S' || c == 'D' || c == 'I' || c == 'A' ? 34 : 80;
             if (c == 'O') {
-                for (int i = 1; i <= 17; i++)
+                for (int i = 1; i <= 10; i++)
                     append(Frame{a.at(0, 0, i * 4), a.f, a.r, 0, a.heading, c}, 0);
                 a = path.back();
             }
@@ -94,14 +128,19 @@ struct Course {
                 float t = float(i) / count, u = 2 * piF * t;
                 Frame b = a;
                 b.p = a.at(0, 0, tileSize * t);
-                if (c == 'H' || c == 'U' || c == 'J' || c == 'Q') {
-                    float height = c == 'H' ? 8 : c == 'Q' ? 6 : c == 'J' ? 3 : 5;
+                if (c == 'H' || c == 'U' || c == 'J') {
+                    float height = c == 'H' ? 8 : c == 'J' ? 3 : 5;
                     b.p = a.at(0, height * (1 - cos(u)), tileSize * t);
                     b.f = normalize(a.f * tileSize + Y * (2 * height * piF * sin(u)));
-                    if (c == 'Q') {
-                        float roll = 2 * piF * smoothstep(.17f, .83f, t);
-                        b.r = a.r * cos(roll) + cross(a.r, b.f) * sin(roll);
-                    }
+                }
+                if (c == 'Q') {
+                    // Wrap the road around a horizontal axis instead of twisting it in place.
+                    float roll = 2 * piF * smoothstep(0.f, 1.f, t), rate = 12 * piF * t * (1 - t);
+                    float sn = sin(roll), cs = cos(roll);
+                    b.p = a.at(8 * sn, 8 * (1 - cs) + 6.5f * (1 - cos(u)), tileSize * t);
+                    b.f = normalize(a.f * tileSize + (a.r * cs + Y * sn) * (8 * rate) +
+                                    Y * (13 * piF * sin(u)));
+                    b.r = normalize(cross(b.f, Y * cs - a.r * sn));
                 }
                 if (c == 'K') {
                     float side = layout.get(cell).dir == in ? 1 : -1;
@@ -139,8 +178,8 @@ struct Course {
                 for (int i = 1; i <= 48; i++) {
                     float t = i / 48.f;
                     Frame b = a;
-                    b.p = a.at(15 * (1 - t * t * (3 - 2 * t)), 0, 68 * t);
-                    float angle = std::atan2(-90 * t * (1 - t), 68.f);
+                    b.p = a.at(15 * (1 - t * t * (3 - 2 * t)), 0, 96 * t);
+                    float angle = std::atan2(-90 * t * (1 - t), 96.f);
                     b.f = a.f * cos(angle) + a.r * sin(angle);
                     b.r = cross(b.f, Y);
                     b.heading += angle;
@@ -178,10 +217,20 @@ struct Course {
                 float d = glm::length(max(abs(q) - vec2(half.x, half.z), vec2(0)));
                 float h = 164 + 119 * simplex(q * .005f) + 39 * simplex(q * .017f) + 13 * simplex(q * .041f) +
                           6 * simplex(q * .12f);
-                vec2 world=q+vec2(center.x,center.z);
-                ivec2 cell=round(world/tileSize)+vec2(gridSize/2);
-                vec2 offset=world-(vec2(cell)-vec2(gridSize/2))*tileSize;
-                float hill=layout.get(cell).kind=='E'?14*(1-smoothstep(0.f,58.f,glm::length(offset))):0;
+                vec2 world = q + vec2(center.x, center.z);
+                ivec2 cell = round(world / tileSize) + vec2(gridSize / 2);
+                vec2 offset = world - (vec2(cell) - vec2(gridSize / 2)) * tileSize;
+                Tile tile = layout.get(cell);
+                float hill =
+                    tile.kind == 'E' ? tile.height() * (1 - smoothstep(0.f, 58.f, glm::length(offset))) : 0;
+                if (tile.kind == 'W') {
+                    // Keep the bed submerged across shared edges, even at overview distances.
+                    float bank = 32;
+                    for (auto dir : directions)
+                        if (layout.get(cell + dir).kind != 'W')
+                            bank = std::min(bank, tileSize / 2 - dot(offset, vec2(dir)));
+                    hill = -2.6f * smoothstep(0.f, 32.f, bank);
+                }
                 heights.push_back(turf + hill + smoothstep(190.f, 550.f, d) * std::max(8.f, h));
             }
     }
@@ -190,6 +239,12 @@ struct Course {
     }
     // Match the diagonal of the two triangles used to draw each terrain cell.
     float ground(vec3 p) const {
+        for (auto &t : tunnels) {
+            vec3 d = p - t.axis.p;
+            float x = dot(d, t.axis.r), z = dot(d, t.axis.f);
+            if (abs(x) < Tunnel::width && abs(z) < tileSize / 2)
+                return t.surface(x, z);
+        }
         vec2 q = clamp(vec2(p.x - center.x, p.z - center.z) / spacing, -130.f, 129.999f);
         ivec2 i = floor(q);
         vec2 uv = q - vec2(i);
@@ -356,10 +411,11 @@ struct Race {
             v = 0;
         }
         for (auto &[prop, kind] : track.props) {
-            if(kind=='E')continue;
+            if (kind == 'E')
+                continue;
             vec3 d = body.p - prop.p;
-            float width = kind == 'W' ? 64 : kind == 'G' ? 17 : kind == 'Y' ? 9 : 2;
-            float depth = kind == 'W' ? 64 : kind == 'G' ? 8 : kind == 'Y' ? 9 : 2;
+            float width = kind == 'W' ? tileSize / 2 : kind == 'G' ? 17 : kind == 'Y' ? 9 : 2;
+            float depth = kind == 'W' ? tileSize / 2 : kind == 'G' ? 8 : kind == 'Y' ? 9 : 2;
             if (abs(dot(d, prop.r)) > width || abs(dot(d, prop.f)) > depth)
                 continue;
             if (kind == 'W' || v >= 20) {
@@ -375,11 +431,11 @@ struct Race {
             Frame road = track.sample(s);
             yaw = road.heading + std::atan2(dot(body.f, road.r), dot(body.f, road.f));
             grass = false;
-        }else{
-            vec3 forward=normalize(vec3(body.f.x,0,body.f.z));
-            float incline=(track.ground(body.p+forward)-track.ground(body.p-forward))*.5f;
-            body.f=normalize(forward+Y*incline);
-            body.r=normalize(cross(body.f,Y));
+        } else {
+            vec3 forward = normalize(vec3(body.f.x, 0, body.f.z));
+            float incline = (track.ground(body.p + forward) - track.ground(body.p - forward)) * .5f;
+            body.f = normalize(forward + Y * incline);
+            body.r = normalize(cross(body.f, Y));
         }
     }
     void step(const Course &track, float dt, float gas, float brake, float steer) {
@@ -401,7 +457,7 @@ struct Race {
                       0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
         if (!jumping)
-            yaw += steer * grip * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
+            yaw += steer * grip * std::min(a.kind == 'Q' ? .52f : 1.12f, std::max(.55f, v * .09f)) * dt;
         float angle = yaw - a.heading;
         float curvature = (b.heading - a.heading) / std::max(.01f, b.s - a.s);
         float progress = v * cos(angle) / (1 - x * curvature);
@@ -428,7 +484,8 @@ struct Race {
                 return;
             }
         }
-        bool wallHit = (a.kind == 'T' || a.kind == 'P') && abs(x) > 4.94f;
+        bool inTunnel = a.kind == 'T' && abs(a.phase - .5f) * tileSize < Tunnel::length + 1;
+        bool wallHit = (inTunnel || a.kind == 'P') && abs(x) > 4.94f;
         if (a.kind == 'Z')
             for (auto &[obstacle, kind] : track.props)
                 if (kind == 'Z' && distance(a.at(x, 0), obstacle.p) < 2.2f)
@@ -445,7 +502,7 @@ struct Race {
             if (a.kind != 'Z')
                 x = wall * 4.94f;
         }
-        if (abs(x) > 6)
+        if (abs(x) > (a.kind == 'Q' ? 7.5f : 6.f))
             return leaveRoad(track, a);
         float normalForce = progress * progress * dot(b.f - a.f, a.up()) + 9.81f * a.up().y;
         if ((a.kind == 'Q' && a.up().y < 0 && v < 19) ||

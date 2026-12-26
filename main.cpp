@@ -23,7 +23,7 @@ int test() {
             return 3;
     }
     Race slow;
-    slow.s = c.path[c.ends[0]].s + 68 + 58;
+    slow.s = c.path[c.ends[0]].s + 40 + 58;
     slow.v = 6;
     for (int i = 0; i < 120; i++)
         slow.step(c, 1.f / 120, 0, 0, 0);
@@ -106,6 +106,58 @@ int test() {
             if (!(length(f.up()) > .999f))
                 return 15;
     }
+    Layout terrain;
+    terrain.put({8, 8}, {'A', 0});
+    terrain.put({8, 7}, {'E', 0, 3});
+    terrain.put({8, 7}, {'T', 0});
+    if (terrain.get({8, 7}).height() != 36)
+        return 19;
+    terrain.put({8, 7}, {'E', 0, 4});
+    if (!loaded.decode(terrain.encode()) || loaded != terrain || loaded.get({8, 7}).kind != 'T')
+        return 20;
+    Course bore(loaded);
+    if (bore.ground(Layout::center({8, 7})) < 46 || bore.sample(204).p.y != 0)
+        return 21;
+    std::string previous = "RG1:";
+    for (auto t : terrain.tiles) {
+        previous += t.kind;
+        previous += char('0' + t.dir);
+    }
+    if (!loaded.decode(previous) || loaded.get({8, 7}).height() != 24)
+        return 22;
+    terrain.put({8, 7}, {'Q', 0});
+    terrain.put({9, 8}, {'W', 1});
+    terrain.put({9, 7}, {'W', 3});
+    Course roll(terrain);
+    for (float offset : {-2.f, 0.f, 2.f}) {
+        Race pass;
+        pass.s = tileSize;
+        pass.v = 25;
+        pass.x = offset;
+        for (int i = 0; i < 1200 && pass.state == State::Driving; i++)
+            pass.step(roll, 1.f / 120, 1, 0, 0);
+        if (pass.state != State::Finished || pass.grass)
+            return 23;
+    }
+    Race coast;
+    coast.s = tileSize;
+    coast.v = 25;
+    for (int i = 0; i < 1200 && coast.state == State::Driving; i++)
+        coast.step(roll, 1.f / 120, 0, 0, 0);
+    if (coast.state != State::Falling)
+        return 24;
+    Builder lake;
+    for (auto center : roll.lakes)
+        water(lake, roll, center);
+    int joined = 0;
+    for (auto &v : lake.mesh)
+        if (v.p.z == -tileSize / 2 && abs(v.p.x - tileSize) < 60) {
+            if (v.mat != 7 || v.color.x < 8 || roll.ground(v.p) >= v.p.y)
+                return 25;
+            ++joined;
+        }
+    if (!joined)
+        return 26;
     return 0;
 }
 
@@ -161,6 +213,9 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::TextColored(mint, "TAB  Workshop     C  Camera     R  Retry     P  Pause");
     if (r.state == State::Crashed && r.elapsed >= 1.35f)
         ui::TextColored({1, .38f, .18f, 1}, "GAME OVER    /    R  Restart");
+    else if (r.state == State::Driving && !r.grass &&
+             (c.sample(r.s).kind == 'Q' || c.sample(std::min(r.s + 65, c.spans[r.span].y)).kind == 'Q'))
+        ui::TextColored(mint, "ROLL   /   90+ km/h   /   Stay centered and hold throttle");
     else if (!r.s)
         ui::TextUnformatted("W  Accelerate     A / D  Steer     S  Brake");
     ui::End();
@@ -187,6 +242,7 @@ int main(int argc, char **argv) try {
     Course c(active);
     renderer.upload(world(c));
     Race race;
+    Dust dust;
     float best = 0;
     bool edit = false, pause = false, hood = false;
     double prev = glfwGetTime();
@@ -215,6 +271,7 @@ int main(int argc, char **argv) try {
                 editor.message = "Place a start before driving";
             editor.preview = false;
             race = {};
+            dust = {};
             pause = false;
         }
         if (edit)
@@ -226,6 +283,7 @@ int main(int argc, char **argv) try {
             best = 0;
         }
         Builder dynamic;
+        Mesh particles;
         vec3 eye, target, up;
         if (edit) {
             float radius = editor.zoom * tileSize;
@@ -236,6 +294,7 @@ int main(int argc, char **argv) try {
         } else {
             if (key(ImGuiKey_R)) {
                 race = {};
+                dust = {};
                 pause = false;
             }
             if (key(ImGuiKey_P))
@@ -268,16 +327,23 @@ int main(int argc, char **argv) try {
                 target = a.at(0, hood ? 1.21f : 1.04f, 9);
             }
             vehicle(dynamic, a, race.travel, brake && race.state == State::Driving);
+            if (!pause) {
+                bool dirt = race.state == State::Driving && !race.grass && a.kind == 'D' && race.v > 3;
+                dust.update(std::min(.1f, ui::GetIO().DeltaTime), a, dirt ? race.v : 0);
+            }
+            particles = dust.draw(eye, target, up);
             if (race.state == State::Crashed)
                 crashEffects(dynamic, race);
             hud(c, race, best, pause);
         }
-        mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .08f,
+        mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .28f,
                                       edit ? 16000.f : 5400.f);
         projection[1][1] *= -1;
         ui::Render();
-        renderer.draw({projection * lookAt(eye, target, up), vec4(eye, edit ? -1 : 1), vec4(target, 0)},
-                      dynamic.mesh, !edit || editor.preview);
+        mat4 vp = projection * lookAt(eye, target, up);
+        renderer.draw({vp, vec4(eye, edit ? -1 : 1), vec4(target, 0),
+                       vec4(float(now), visibleReflection(c, vp) ? 1 : 0, 0, 0)},
+                      dynamic.mesh, !edit || editor.preview, particles);
     }
     return 0;
 } catch (const std::exception &e) {

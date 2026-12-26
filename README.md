@@ -1,7 +1,7 @@
 # Ridgeline
 
 A single-player C++20/Vulkan time trial set in a procedurally generated alpine valley.
-The default 1.77 km circuit has two loops, a tunnel, a roll, a bridge and four banked turns.
+The default 1.79 km circuit has two loops, a tunnel, a roll, a bridge and four banked turns.
 
 ## Build and play
 
@@ -32,6 +32,11 @@ Keep accelerating through loops. Steer slightly right on the climb and left
 on the descent, then straighten out as the exit bends back to the grid.
 Releasing the steering keys holds your heading, not the road's.
 
+For the **Roll** (corkscrew), line up with the turquoise stripe before entry.
+Aim for at least 90 km/h, keep accelerating, and make small steering corrections.
+The road banks all the way around you; don't turn the steering to follow the
+rotation of the horizon. Coasting can leave you too slow to stay inverted.
+
 Ordinary roads have open shoulders. Drive over the curb to cross the grass
 at reduced speed, then steer back onto the pavement. You can also explore
 disconnected roads. Leaving an elevated deck or losing grip in a loop can
@@ -57,6 +62,11 @@ S-bends, crossings, bridges, flyovers, crests, loops, jumps, rolls, half-pipes,
 tunnels and slaloms. Leave a run-up before jumps and loops. Add hills, water,
 forest, stands, garages and wind turbines on empty tiles.
 
+Choose **Hill** or **Tunnel** and set **Elevation** before painting. The four
+levels range from 12 to 48 metres. A tunnel painted onto a hill keeps the
+hill's height. Paint a hill over a tunnel to change its cover without removing
+the road. Paint adjacent water tiles to form a single lake.
+
 **Save** replaces `ridgeline.track` in the working directory. **Load** reads
-Ridgeline's grid format and can import older letter sequences that fit the
+both versions of Ridgeline's grid format and can import older letter sequences that fit the
 grid without overlapping. Imported sections are resized to grid dimensions.

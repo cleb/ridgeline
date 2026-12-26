@@ -36,6 +36,8 @@ struct Workshop {
         }
         if (erase || brush.kind != '*') {
             Tile stamp = erase ? Tile{} : brush;
+            if (stamp.kind != 'T' && stamp.kind != 'E')
+                stamp.elevation = 2;
             if (Layout::inside(previous) && stamp.kind != 'A') {
                 auto delta = p - previous;
                 int steps = std::max(std::abs(delta.x), std::abs(delta.y));
@@ -95,8 +97,9 @@ struct Workshop {
             return;
         }
         if (t.kind == 'E') {
-            for (float r : {.38f, .25f, .12f})
-                draw->AddCircle(center, r * size, IM_COL32(149, 205, 102, 255), 20, size * .045f);
+            for (int i = 0; i < t.elevation; i++)
+                draw->AddCircle(center, (.4f - i * .09f) * size, IM_COL32(149, 205, 102, 255), 20,
+                                size * .04f);
             return;
         }
         if (t.corner()) {
@@ -202,6 +205,11 @@ struct Workshop {
             auto p = ui::GetItemRectMin();
             if (brush.kind != '*')
                 icon(ui::GetWindowDrawList(), {p.x + 21, p.y + 16}, 30, brush, true);
+            if (brush.kind == 'E' || brush.kind == 'T') {
+                ui::SetNextItemWidth(165);
+                ui::SliderInt("Elevation", &brush.elevation, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp);
+                ui::TextColored(accent, "%d m   /   Hill over tunnel keeps road", int(brush.height()));
+            }
             ui::SeparatorText("Layout");
             if (ui::Button("Undo"))
                 restore(undo, redo);
@@ -290,6 +298,12 @@ struct Workshop {
                                             : IM_COL32(31, 57, 63, 255),
                                 2);
             auto t = over && brush.kind != '*' && !ui::IsMouseDown(1) ? brush : map.tiles[i];
+            if (t.kind == 'W') {
+                bool right = map.get(cell + glm::ivec2(1, 0)).kind == 'W';
+                bool below = map.get(cell + glm::ivec2(0, 1)).kind == 'W';
+                draw->AddRectFilled(pos, {pos.x + size + (right ? 1 : -1), pos.y + size + (below ? 1 : -1)},
+                                    IM_COL32(34, 115, 173, 255));
+            }
             icon(draw, {pos.x + size / 2, pos.y + size / 2}, size, t, active[i]);
         }
         ui::End();

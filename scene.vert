@@ -3,7 +3,7 @@ layout(location=0) in vec3 position;
 layout(location=1) in vec3 normal;
 layout(location=2) in vec3 color;
 layout(location=3) in float material;
-layout(push_constant) uniform View { mat4 vp; vec4 eye,center; } cam;
+layout(push_constant) uniform View { mat4 vp; vec4 eye,center,effects; } cam;
 layout(location=0) out vec3 p;
 layout(location=1) out vec3 n;
 layout(location=2) out vec3 albedo;

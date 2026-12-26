@@ -14,9 +14,11 @@ const glm::ivec2 directions[] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
 struct Tile {
     char kind = '.';
     int dir = 0;
+    int elevation = 2;
+    float height() const { return 12.f * elevation; }
     bool operator==(const Tile &) const = default;
     bool road() const { return roads.find(kind) != roads.npos; }
-    bool corner() const { return kind == 'C' || kind == 'B' || kind=='d' || kind=='i'; }
+    bool corner() const { return kind == 'C' || kind == 'B' || kind == 'd' || kind == 'i'; }
     bool crossing() const { return kind == 'X' || kind == 'V'; }
     int exit(int incoming) const {
         if (!road())
@@ -62,6 +64,12 @@ struct Layout {
     void put(glm::ivec2 p, Tile t) {
         if (!inside(p))
             return;
+        Tile oldTile = get(p);
+        if (t.kind == 'E' && oldTile.kind == 'T') {
+            oldTile.elevation = t.elevation;
+            t = oldTile;
+        } else if (t.kind == 'T' && oldTile.kind == 'E')
+            t.elevation = oldTile.elevation;
         if (t.kind == 'A') {
             int old = start();
             if (old >= 0)
@@ -79,8 +87,10 @@ struct Layout {
                 return false;
             used[index(p)] |= mask;
             char kind = t.kind;
-            if(kind=='d')kind='D';
-            if(kind=='i')kind='I';
+            if (kind == 'd')
+                kind = 'D';
+            if (kind == 'i')
+                kind = 'I';
             if (t.crossing())
                 kind = t.kind == 'V' && t.dir % 2 == in % 2 ? 'U' : 'S';
             result.legs.push_back({p, in, out, kind});
@@ -115,21 +125,24 @@ struct Layout {
         return result;
     }
     std::string encode() const {
-        std::string code = "RG1:";
+        std::string code = "RG2:";
         for (auto t : tiles) {
             code += t.kind;
             code += char('0' + t.dir);
+            code += char('0' + t.elevation);
         }
         return code;
     }
     bool decode(std::string_view code) {
         Layout next;
-        if (code.starts_with("RG1:")) {
-            if (code.size() != 4 + tiles.size() * 2)
+        if (code.starts_with("RG1:") || code.starts_with("RG2:")) {
+            int stride = code[2] == '2' ? 3 : 2;
+            if (code.size() != 4 + tiles.size() * stride)
                 return false;
             for (int i = 0; i < int(tiles.size()); ++i) {
-                Tile t{code[4 + 2 * i], code[5 + 2 * i] - '0'};
-                if (t.dir < 0 || t.dir > 3 ||
+                int pos = 4 + stride * i;
+                Tile t{code[pos], code[pos + 1] - '0', stride == 3 ? code[pos + 2] - '0' : 2};
+                if (t.dir < 0 || t.dir > 3 || t.elevation < 1 || t.elevation > 4 ||
                     (!t.road() && t.kind != '.' && scenery.find(t.kind) == scenery.npos) ||
                     (t.kind == 'A' && next.start() >= 0))
                     return false;
@@ -179,6 +192,8 @@ struct Layout {
         }
         map.put({6, 9}, {'G', 3});
         map.put({9, 7}, {'W', 0});
+        map.put({9, 8}, {'W', 0});
+        map.put({10, 7}, {'W', 0});
         map.put({9, 6}, {'M', 0});
         map.put({6, 6}, {'Y', 3});
         map.put({5, 7}, {'E', 0});

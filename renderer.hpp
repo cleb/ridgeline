@@ -1,0 +1,21 @@
+#pragma once
+#define GLFW_INCLUDE_VULKAN
+#include <GLFW/glfw3.h>
+#include <glm/glm.hpp>
+#include <vector>
+struct Vertex {
+    glm::vec3 p, n, color;
+    float mat;
+};
+using Mesh = std::vector<Vertex>;
+struct Camera {
+    glm::mat4 vp;
+    glm::vec4 eye, center;
+};
+struct Renderer {
+    GLFWwindow *window;
+    Renderer(bool hidden);
+    ~Renderer();
+    void upload(const Mesh &);
+    void draw(const Camera &, const Mesh &);
+};

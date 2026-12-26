@@ -37,10 +37,15 @@ Aim for at least 90 km/h, keep accelerating, and make small steering corrections
 The road banks all the way around you; don't turn the steering to follow the
 rotation of the horizon. Coasting can leave you too slow to stay inverted.
 
+Tire grip limits how quickly the car can change direction. Hard turns and
+braking can start a slide. Slow down before ice, and countersteer early:
+the car can keep sliding sideways even after you straighten the wheels.
+Dirt retains the recent tracks of your rear tires until restart.
+
 Ordinary roads have open shoulders. Drive over the curb to cross the grass
-at reduced speed, then steer back onto the pavement. You can also explore
-disconnected roads. Leaving an elevated deck or losing grip in a loop can
-send the car tumbling. Avoid water and high-speed impacts with obstacles.
+at reduced speed, then steer back onto the pavement. Trees, buildings and
+lakes can sit just beyond the verge. Water entry ends the run. On a slalom,
+slow down and weave left, right, left, right through the alternating gaps.
 
 ## Workshop
 

@@ -1,5 +1,6 @@
 #pragma once
 #include "layout.hpp"
+#include "water.hpp"
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -57,7 +58,7 @@ struct Course {
     std::vector<vec2> spans;
     std::vector<std::pair<Frame, char>> props;
     std::vector<Tunnel> tunnels;
-    std::vector<vec3> lakes;
+    WaterField water;
     std::vector<vec3> reflectors;
     vec3 center{}, half{};
     float spacing = 0;
@@ -83,9 +84,8 @@ struct Course {
             Frame prop = Frame{}.turned(t.dir * piF / 2);
             prop.p = Layout::center(Layout::cell(i));
             if (t.kind == 'W') {
-                prop = Frame{};
-                prop.p = Layout::center(Layout::cell(i));
-                lakes.push_back(prop.p);
+                water.add(layout, Layout::cell(i), reflectors);
+                continue;
             }
             props.push_back({prop, t.kind});
             if (t.kind == 'F') {
@@ -191,13 +191,49 @@ struct Course {
             if (c == 'Z')
                 for (int i = 1; i <= 4; i++) {
                     Frame cone = a;
-                    cone.p = a.at(i % 2 ? 1.5f : -1.5f, 0, i * 27.f);
+                    cone.p = a.at(i % 2 ? 3.5f : -3.5f, 0, i * 27.f);
                     props.push_back({cone, 'Z'});
                 }
         }
         if (path.empty())
             return;
+        water.join();
+        for (auto &f : path)
+            water.clearRoad(f.p);
+        // Keep tile coordinates for editing, but place scenery on the near verge.
+        for (auto &[prop, kind] : props) {
+            if (kind == 'Z' || kind == 'E')
+                continue;
+            float clearance = kind == 'F' ? 14 : kind == 'G' ? 29 : kind == 'M' ? 32 : 23;
+            vec3 offset{};
+            float nearest = tileSize * 1.25f;
+            for (size_t i = 0; i < path.size(); i += 4) {
+                vec3 d = prop.p - path[i].p;
+                d.y = 0;
+                float dist = glm::length(d);
+                if (dist < nearest) {
+                    offset = d;
+                    nearest = dist;
+                }
+            }
+            if (nearest <= clearance || nearest >= tileSize * 1.25f)
+                continue;
+            float gap = kind == 'F' ? clearance + .54f * (nearest - 68) : clearance;
+            vec3 roadside = prop.p - offset * (1 - gap / nearest);
+            bool blocked = false;
+            for (auto &t : tunnels) {
+                vec3 delta = roadside - t.axis.p;
+                if (abs(dot(delta, t.axis.r)) < 70 && abs(dot(delta, t.axis.f)) < 68)
+                    blocked = true;
+            }
+            if (!blocked && water.depth(roadside) < -2)
+                prop.p = roadside;
+        }
         vec3 lo = path.front().p, hi = lo;
+        for (auto p : reflectors) {
+            lo = min(lo, p);
+            hi = max(hi, p);
+        }
         for (auto &f : path) {
             lo = min(lo, f.p);
             hi = max(hi, f.p);
@@ -223,14 +259,9 @@ struct Course {
                 Tile tile = layout.get(cell);
                 float hill =
                     tile.kind == 'E' ? tile.height() * (1 - smoothstep(0.f, 58.f, glm::length(offset))) : 0;
-                if (tile.kind == 'W') {
-                    // Keep the bed submerged across shared edges, even at overview distances.
-                    float bank = 32;
-                    for (auto dir : directions)
-                        if (layout.get(cell + dir).kind != 'W')
-                            bank = std::min(bank, tileSize / 2 - dot(offset, vec2(dir)));
-                    hill = -2.6f * smoothstep(0.f, 32.f, bank);
-                }
+                float depth = water.depth({world.x, 0, world.y});
+                if (depth > 0)
+                    hill = -2.6f * smoothstep(0.f, 32.f, depth);
                 heights.push_back(turf + hill + smoothstep(190.f, 550.f, d) * std::max(8.f, h));
             }
     }
@@ -303,7 +334,7 @@ struct Course {
         return found;
     }
 };
-enum class State { Driving, Falling, Crashed, Finished };
+enum class State { Driving, Falling, Crashed, Finished, Splash };
 
 struct Race {
     float s = 0, v = 0, x = 0, yaw = 0, time = 0;
@@ -311,13 +342,13 @@ struct Race {
     Frame body, impact;
     vec3 velocity{}, cameraOffset{};
     quat initialRotation{1, 0, 0, 0};
-    float elapsed = 0, side = 0;
+    float elapsed = 0, side = 0, slip = 0;
     bool grass = false, jumping = false;
     int span = 0;
     float jumpY = 0, vertical = 0, travel = 0;
 
     Frame pose(const Course &track) const {
-        if (state == State::Falling || state == State::Crashed || grass)
+        if (state == State::Falling || state == State::Crashed || state == State::Splash || grass)
             return body;
         Frame road = track.sample(s);
         road.p += road.r * x;
@@ -326,6 +357,54 @@ struct Race {
             road.f = normalize(cross(Y, road.r) * v + Y * vertical);
         }
         return road.turned(yaw - road.heading);
+    }
+
+    // Tire force can turn the velocity vector only so far in one time step.
+    // Excess steering rotates the chassis but carries the old momentum through the turn.
+    void traction(float dt, float turn, float lateralGrip, float brake) {
+        slip = std::remainder(slip + turn, 2 * piF);
+        float limit = lateralGrip * (1 - .48f * brake) * dt / std::max(1.f, v);
+        slip -= clamp(slip, -limit, limit);
+        if (v < 2)
+            slip = 0;
+        v *= exp(-dt * .52f * abs(sin(slip)));
+    }
+    void enterWater(const Course &track, vec3 motion) {
+        state = State::Splash;
+        elapsed = 0;
+        vec3 direction = vec3(motion.x, 0, motion.z);
+        direction = length(direction) > .01f ? normalize(direction) : vec3(0, 0, -1);
+        impact = Frame{};
+        impact.p = body.p;
+        impact.p.y = 0;
+        vec3 inward(
+            track.water.depth(impact.p + vec3(1, 0, 0)) - track.water.depth(impact.p - vec3(1, 0, 0)), 0,
+            track.water.depth(impact.p + vec3(0, 0, 1)) - track.water.depth(impact.p - vec3(0, 0, 1)));
+        if (length(inward) > .05f)
+            direction = normalize(direction + normalize(inward) * .72f);
+        vec3 front = vec3(body.f.x, 0, body.f.z);
+        impact.f = length(front) > .01f ? normalize(front) : direction;
+        impact.r = cross(impact.f, Y);
+        cameraOffset = Y * 4.1f - direction * 7.f + cross(direction, Y) * 4.1f;
+        float distance = 0;
+        while (distance < std::min(10.f, 1.8f + v * .19f) &&
+               track.water.depth(impact.p + direction * (distance + .25f)) > 0)
+            distance += .25f;
+        velocity = direction * distance;
+        side = clamp(v / 35.f, .35f, 1.6f);
+        v = 0;
+        body = impact;
+    }
+    void sink(float dt) {
+        elapsed += dt;
+        float t = elapsed;
+        body = impact;
+        body.p += velocity * (1 - exp(-t * 2.6f));
+        body.p.y += .14f * sin(t * 8) * exp(-t) - 3.8f * smoothstep(.12f, 3.2f, t);
+        float pitch = .68f * smoothstep(0.f, 2.5f, t) + .24f * sin(t * 6) * exp(-t);
+        body.f = impact.f * cos(pitch) - Y * sin(pitch);
+        float roll = .24f * smoothstep(.3f, 2.f, t);
+        body.r = impact.r * cos(roll) + body.up() * sin(roll);
     }
 
     void crash(Frame surface, float wall) {
@@ -382,14 +461,18 @@ struct Race {
             crash(a, 0);
             return;
         }
-        if (center.y <= ground.p.y + .9f)
-            crash(ground, 0);
+        if (center.y <= ground.p.y + .9f) {
+            if (track.water.depth(center) > 0)
+                enterWater(track, velocity);
+            else
+                crash(ground, 0);
+        }
     }
 
     void leaveRoad(const Course &track, const Frame &a) {
         body = pose(track);
         if (body.p.y > .65f || a.up().y < .78f || jumping) {
-            velocity = body.f * v + a.up() * 1.8f;
+            velocity = body.turned(-slip).f * v + a.up() * 1.8f;
             cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
             state = State::Falling;
             return;
@@ -401,9 +484,14 @@ struct Race {
     }
     void offRoad(const Course &track, float dt, float gas, float brake, float steer) {
         v = clamp(v + dt * (gas * 7 - brake * 16 - 2.2f - .014f * v * v), 0.f, 66.f);
-        body = body.turned(steer * .9f * dt);
+        float turn = steer * .9f * dt;
+        body = body.turned(turn);
+        traction(dt, turn, 10.f, brake);
         vec3 before = body.p;
-        body.p += body.f * (v * dt);
+        vec3 motion = body.turned(-slip).f;
+        body.p += motion * (v * dt);
+        if (track.water.depth(body.p) > 0)
+            return enterWater(track, motion);
         body.p.y = track.ground(body.p);
         if (body.p.y - before.y > v * dt * .55f || abs(body.p.x - track.center.x) > track.spacing * 129 ||
             abs(body.p.z - track.center.z) > track.spacing * 129) {
@@ -414,15 +502,15 @@ struct Race {
             if (kind == 'E')
                 continue;
             vec3 d = body.p - prop.p;
-            float width = kind == 'W' ? tileSize / 2 : kind == 'G' ? 17 : kind == 'Y' ? 9 : 2;
-            float depth = kind == 'W' ? tileSize / 2 : kind == 'G' ? 8 : kind == 'Y' ? 9 : 2;
+            float width = kind == 'Z' ? 5.32f : kind == 'G' ? 17 : kind == 'Y' ? 9 : 2;
+            float depth = kind == 'Z' ? 2.75f : kind == 'G' ? 8 : kind == 'Y' ? 9 : 2;
             if (abs(dot(d, prop.r)) > width || abs(dot(d, prop.f)) > depth)
                 continue;
-            if (kind == 'W' || v >= 20) {
+            if (v >= 20) {
                 crash(body, dot(d, body.r) > 0 ? -1 : 1);
                 return;
             }
-            if (dot(body.f, d) < 0) {
+            if (dot(motion, d) < 0) {
                 body.p = before;
                 v = 0;
             }
@@ -439,6 +527,8 @@ struct Race {
         }
     }
     void step(const Course &track, float dt, float gas, float brake, float steer) {
+        if (state == State::Splash)
+            return sink(dt);
         if (state == State::Falling)
             return fall(track, dt);
         if (state == State::Crashed)
@@ -451,14 +541,21 @@ struct Race {
             return offRoad(track, dt, gas, brake, steer);
         auto limits = track.spans[span];
         Frame a = track.sample(s), b = track.sample(std::min(s + 1, limits.y));
-        float grip = a.kind == 'I' ? .42f : a.kind == 'D' ? .76f : 1.f;
+        float grip = a.kind == 'I' ? .28f : a.kind == 'D' ? .76f : 1.f;
         if (!jumping)
             v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
                       0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
-        if (!jumping)
-            yaw += steer * grip * std::min(a.kind == 'Q' ? .52f : 1.12f, std::max(.55f, v * .09f)) * dt;
-        float angle = yaw - a.heading;
+        if (!jumping) {
+            float turn = steer * std::min(a.kind == 'Q' ? .52f : 1.12f, std::max(.55f, v * .09f)) * dt;
+            yaw += turn;
+            float lateralGrip = a.kind == 'I'                                     ? 3.1f
+                                : a.kind == 'D'                                   ? 16.f
+                                : a.kind == 'B' || a.kind == 'O' || a.kind == 'K' ? 48.f
+                                                                                  : 33.f;
+            traction(dt, turn, lateralGrip, brake);
+        }
+        float angle = yaw - slip - a.heading;
         float curvature = (b.heading - a.heading) / std::max(.01f, b.s - a.s);
         float progress = v * cos(angle) / (1 - x * curvature);
         x += v * sin(angle) * dt;
@@ -487,9 +584,21 @@ struct Race {
         bool inTunnel = a.kind == 'T' && abs(a.phase - .5f) * tileSize < Tunnel::length + 1;
         bool wallHit = (inTunnel || a.kind == 'P') && abs(x) > 4.94f;
         if (a.kind == 'Z')
-            for (auto &[obstacle, kind] : track.props)
-                if (kind == 'Z' && distance(a.at(x, 0), obstacle.p) < 2.2f)
+            for (auto &[obstacle, kind] : track.props) {
+                if (kind != 'Z')
+                    continue;
+                vec3 delta = a.at(x, 0) - obstacle.p;
+                float along = dot(delta, obstacle.f);
+                if (abs(dot(delta, obstacle.r)) < 5.32f && abs(along) < 2.75f && along * progress <= 0) {
+                    if (v < 20) {
+                        v = 0;
+                        s = clamp(s - sign(progress) * 1.5f, limits.x, limits.y);
+                        return;
+                    }
                     wallHit = true;
+                    break;
+                }
+            }
         if (wallHit) {
             float wall = sign(x);
             if (v >= 20.f) {

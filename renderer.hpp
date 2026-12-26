@@ -12,6 +12,7 @@ struct Camera {
     glm::mat4 vp;
     glm::vec4 eye, center;
     glm::vec4 effects{};
+    glm::vec4 splash{};
 };
 struct Renderer {
     GLFWwindow *window;

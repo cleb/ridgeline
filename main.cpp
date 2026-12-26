@@ -65,7 +65,7 @@ int test() {
         return 10;
     for (int i = 0; i < 160; i++)
         driver.step(bend, 1.f / 120, 1, 0, -1);
-    for (int i = 0; i < 120 && driver.grass; i++)
+    for (int i = 0; i < 360 && driver.grass; i++)
         driver.step(bend, 1.f / 120, 1, 0, 0);
     if (driver.grass || driver.state != State::Driving || driver.yaw >= 0)
         return 11;
@@ -147,8 +147,7 @@ int test() {
     if (coast.state != State::Falling)
         return 24;
     Builder lake;
-    for (auto center : roll.lakes)
-        water(lake, roll, center);
+    water(lake, roll.water);
     int joined = 0;
     for (auto &v : lake.mesh)
         if (v.p.z == -tileSize / 2 && abs(v.p.x - tileSize) < 60) {
@@ -158,6 +157,73 @@ int test() {
         }
     if (!joined)
         return 26;
+    Layout testMap;
+    testMap.put({8, 9}, {'A', 0});
+    testMap.put({8, 8}, {'D', 0});
+    testMap.put({8, 7}, {'I', 0});
+    testMap.put({9, 8}, {'W', 0});
+    testMap.put({9, 7}, {'W', 0});
+    testMap.put({7, 7}, {'Y', 3});
+    testMap.put({8, 6}, {'Z', 0});
+    Course testTrack(testMap);
+    for (float z : {-100.f, -68.f, 0.f}) {
+        if (testTrack.water.depth({7, 0, z}) > 0 || testTrack.water.depth({10, 0, z}) <= 0)
+            return 27;
+    }
+    for (auto &[prop, kind] : testTrack.props)
+        if (kind == 'Y' && (abs(prop.p.x) > 32 || abs(prop.p.x) < 16))
+            return 28;
+    Race asphalt, ice;
+    asphalt.v = ice.v = 40;
+    ice.s = tileSize * 2 + 4;
+    for (int i = 0; i < 90; i++) {
+        asphalt.step(testTrack, 1.f / 120, 1, 0, i < 35);
+        ice.step(testTrack, 1.f / 120, 1, 0, i < 35);
+        if (i == 34 && !(asphalt.slip > .02f && ice.slip > asphalt.slip * 2))
+            return 29;
+    }
+    if (ice.slip < .15f || abs(asphalt.slip) > .01f)
+        return 30;
+    for (int i = 0; i < 420 && ice.state == State::Driving; i++)
+        ice.step(testTrack, 1.f / 120, 1, 0, 0);
+    if (ice.state != State::Splash || ice.body.p.y < -.1f)
+        return 31;
+    for (int i = 0; i < 420; i++)
+        ice.step(testTrack, 1.f / 120, 1, 0, 1);
+    if (ice.body.p.y > -2 || ice.state != State::Splash)
+        return 32;
+    TireTrails tracks;
+    Race dirt;
+    dirt.s = tileSize + 10;
+    dirt.v = 20;
+    dirt.x = 2;
+    for (int i = 0; i < 120; i++) {
+        dirt.step(testTrack, 1.f / 120, 0, 0, 0);
+        tracks.record(testTrack, dirt);
+    }
+    if (tracks.tracks.size() < 40 || tracks.tracks.front().a.center.x < .9f)
+        return 33;
+    for (float x = -6; x <= 6; x += .25f)
+        for (float speed : {12.f, 32.f}) {
+            Race bypass;
+            bypass.s = tileSize * 3;
+            bypass.x = x;
+            bypass.v = speed;
+            for (int i = 0; i < 900 && bypass.state == State::Driving && bypass.v > 0; i++)
+                bypass.step(testTrack, 1.f / 120, bypass.v < speed, 0, 0);
+            if (speed < 20 ? bypass.state != State::Driving || bypass.v != 0 : bypass.state != State::Crashed)
+                return 34;
+        }
+    Race weave;
+    weave.s = tileSize * 3;
+    weave.v = 18;
+    for (int i = 0; i < 1500 && weave.state == State::Driving; i++) {
+        float phase = (weave.s - tileSize * 3) * piF / 27;
+        float target = std::atan(-.39f * sin(phase)) - .11f * (weave.x - 3.4f * cos(phase));
+        weave.step(testTrack, 1.f / 120, weave.v < 18, 0, clamp((target - weave.yaw) * 12, -1.f, 1.f));
+    }
+    if (weave.state != State::Finished)
+        return 35;
     return 0;
 }
 
@@ -211,7 +277,9 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::End();
     panel("keys", 22, h - 22, 0, 1);
     ui::TextColored(mint, "TAB  Workshop     C  Camera     R  Retry     P  Pause");
-    if (r.state == State::Crashed && r.elapsed >= 1.35f)
+    if (r.state == State::Splash && r.elapsed > 2.6f)
+        ui::TextColored(mint, "SUBMERGED    /    R  Restart");
+    else if (r.state == State::Crashed && r.elapsed >= 1.35f)
         ui::TextColored({1, .38f, .18f, 1}, "GAME OVER    /    R  Restart");
     else if (r.state == State::Driving && !r.grass &&
              (c.sample(r.s).kind == 'Q' || c.sample(std::min(r.s + 65, c.spans[r.span].y)).kind == 'Q'))
@@ -243,6 +311,7 @@ int main(int argc, char **argv) try {
     renderer.upload(world(c));
     Race race;
     Dust dust;
+    TireTrails trails;
     float best = 0;
     bool edit = false, pause = false, hood = false;
     double prev = glfwGetTime();
@@ -272,6 +341,7 @@ int main(int argc, char **argv) try {
             editor.preview = false;
             race = {};
             dust = {};
+            trails = {};
             pause = false;
         }
         if (edit)
@@ -295,6 +365,7 @@ int main(int argc, char **argv) try {
             if (key(ImGuiKey_R)) {
                 race = {};
                 dust = {};
+                trails = {};
                 pause = false;
             }
             if (key(ImGuiKey_P))
@@ -309,13 +380,19 @@ int main(int argc, char **argv) try {
                 while (dt > 0) {
                     float step = std::min(dt, 1.f / 120);
                     race.step(c, step, gas, brake, steer);
+                    trails.record(c, race);
                     dt -= step;
                 }
                 if (race.state == State::Finished && (!best || race.time < best))
                     best = race.time;
             }
             Frame a = race.pose(c);
-            if (race.state == State::Falling || race.state == State::Crashed) {
+            if (race.state == State::Splash) {
+                up = Y;
+                target = a.p;
+                target.y = .5f;
+                eye = target + race.cameraOffset;
+            } else if (race.state == State::Falling || race.state == State::Crashed) {
                 up = Y;
                 target = a.at(0, .65f);
                 eye = target + race.cameraOffset;
@@ -323,8 +400,9 @@ int main(int argc, char **argv) try {
                     eye = target + race.cameraOffset * (1 - .47f * smoothstep(0.f, 1.6f, race.elapsed));
             } else {
                 up = a.up();
-                eye = hood ? a.at(0, 1.37, .55) : a.at(0, 3.08, -7.36);
-                target = a.at(0, hood ? 1.21f : 1.04f, 9);
+                Frame chase = a.turned(-.78f * race.slip);
+                eye = hood ? a.at(0, 1.37, .55) : chase.at(0, 3.08, -7.36);
+                target = hood ? a.at(0, 1.21f, 9) : chase.at(0, 1.04f, 9);
             }
             vehicle(dynamic, a, race.travel, brake && race.state == State::Driving);
             if (!pause) {
@@ -334,6 +412,9 @@ int main(int argc, char **argv) try {
             particles = dust.draw(eye, target, up);
             if (race.state == State::Crashed)
                 crashEffects(dynamic, race);
+            if (race.state == State::Splash)
+                spray(particles, race, eye, target);
+            trails.draw(dynamic, eye);
             hud(c, race, best, pause);
         }
         mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .28f,
@@ -341,8 +422,11 @@ int main(int argc, char **argv) try {
         projection[1][1] *= -1;
         ui::Render();
         mat4 vp = projection * lookAt(eye, target, up);
+        vec4 splash = race.state == State::Splash
+                          ? vec4(race.impact.p.x, race.impact.p.z, race.elapsed, race.side)
+                          : vec4(0);
         renderer.draw({vp, vec4(eye, edit ? -1 : 1), vec4(target, 0),
-                       vec4(float(now), visibleReflection(c, vp) ? 1 : 0, 0, 0)},
+                       vec4(float(now), visibleReflection(c, vp) ? 1 : 0, 0, 0), splash},
                       dynamic.mesh, !edit || editor.preview, particles);
     }
     return 0;

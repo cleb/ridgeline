@@ -2,6 +2,7 @@
 #include "course.hpp"
 #include "renderer.hpp"
 #include <random>
+#include <deque>
 
 struct Builder {
     Mesh mesh;
@@ -42,6 +43,89 @@ bool visibleReflection(const Course &track, const mat4 &vp) {
             return true;
     }
     return false;
+}
+
+struct TireTrails {
+    struct Mark {
+        vec3 center, right;
+        float distance;
+    };
+    struct Segment {
+        Mark a, b;
+    };
+    std::deque<Segment> tracks;
+    Mark previous[2]{};
+    bool touching[2]{};
+    void record(const Course &course, const Race &race) {
+        if (race.state != State::Driving || race.grass || race.jumping || course.sample(race.s).kind != 'D') {
+            touching[0] = touching[1] = false;
+            return;
+        }
+        Frame car = race.pose(course);
+        for (int i = 0; i < 2; i++) {
+            vec3 wheel = car.at(i ? .93f : -.93f, .014f, -1.39f);
+            Frame road = course.sample(race.s);
+            float along = race.s + dot(wheel - road.p, road.f);
+            road = course.sample(clamp(along, course.spans[race.span].x, course.spans[race.span].y));
+            if (road.kind != 'D' || abs(dot(wheel - road.p, road.r)) > 5.8f) {
+                touching[i] = false;
+                continue;
+            }
+            Mark current{wheel, car.r, race.travel};
+            if (touching[i]) {
+                float spacing = distance(previous[i].center, wheel);
+                if (spacing < .46f)
+                    continue;
+                if (spacing < 2.f)
+                    tracks.push_back({previous[i], current});
+                if (tracks.size() > 2500)
+                    tracks.pop_front();
+            }
+            previous[i] = current;
+            touching[i] = true;
+        }
+    }
+    void draw(Builder &builder, vec3 eye) const {
+        auto vertex = [](Mark m, float side) {
+            return Vertex{m.center + m.right * (side * .166f), Y, {side, m.distance, 0}, 13};
+        };
+        for (auto &[a, b] : tracks) {
+            if (distance(eye, a.center) > 140)
+                continue;
+            auto l = vertex(a, -1), r = vertex(a, 1), L = vertex(b, -1), R = vertex(b, 1);
+            builder.mesh.insert(builder.mesh.end(), {l, r, R, l, R, L});
+        }
+    }
+};
+
+void spray(Mesh &mesh, const Race &race, vec3 eye, vec3 target) {
+    float t = race.elapsed;
+    if (t >= 2.8f)
+        return;
+    vec3 f = normalize(target - eye), right = normalize(cross(f, Y)), up = cross(right, f);
+    std::mt19937 random(87);
+    auto rand = [&]() { return std::generate_canonical<float, 20>(random); };
+    for (int i = 0; i < 480; i++) {
+        float angle = rand() * 2 * piF;
+        float delay = rand() * .53f, age = t - delay;
+        float height = rand(), speed = rand(), seed = rand();
+        if (age < 0)
+            continue;
+        float y = .06f + age * ((4 + height * 6) * sqrt(race.side) - 5.9f * age);
+        if (y < 0)
+            continue;
+        vec3 direction = race.impact.r * cos(angle) + race.impact.f * sin(angle);
+        vec3 p = race.impact.p + race.velocity * (1 - exp(-delay * 2.6f)) +
+                 direction * (.7f + age * (1 + speed * 4) * race.side) + Y * y;
+        float radius = (i % 4 == 0 ? .31f : .052f) * (.45f + seed) * (1 + .55f * age);
+        for (int j : {0, 1, 2, 2, 1, 3}) {
+            float x = j & 1 ? 1 : -1, y = j & 2 ? 1 : -1;
+            mesh.push_back({p + radius * (x * right + y * up * 1.65f),
+                            {x, y, 0},
+                            {.9f * exp(-age * .8f), seed, seed * 14},
+                            14});
+        }
+    }
 }
 
 struct Dust {
@@ -138,56 +222,70 @@ void tunnel(Builder &b, const Tunnel &t) {
         b.box(a, {0, 10.25, z}, {23, .58, 1.8}, metal, 10);
 }
 
-void water(Builder &b, const Course &track, vec3 center) {
-    // Only exposed sides get a shallow fringe. Interior edges share exact world coordinates.
-    auto shore = [&](vec3 axis) {
-        vec3 next = center + axis * tileSize;
-        return std::find(track.lakes.begin(), track.lakes.end(), next) == track.lakes.end();
+void shoreline(Builder &b, vec3 start, vec3 end, vec3 wet) {
+    float span = length(end - start);
+    if (span < .01f)
+        return;
+    vec3 along = (end - start) / span, out = cross(along, Y);
+    if (dot(out, wet - start) > 0)
+        out = -out;
+    auto edge = [&](float s, float inset, float y) { return start + along * s - out * inset + Y * y; };
+    auto lip = [&](float s) {
+        vec3 p = edge(s, 0, 0);
+        float r = simplex(vec2(p.x, p.z) * .11f);
+        return edge(s, .68f + r * .54f, .12f + .075f * r);
     };
-    bool west = shore({-1, 0, 0}), east = shore({1, 0, 0}), north = shore({0, 0, -1}),
-         south = shore({0, 0, 1});
-    auto vertex = [&](float x, float z) {
-        float depth =
-            std::min({west ? x + 68 : 9, east ? 68 - x : 9, north ? 68 + z : 9, south ? 68 - z : 9, 9.f});
-        return Vertex{center + vec3(x, 0, z), Y, {depth, 0, 0}, 7};
-    };
-    float offsets[] = {-68, -59, 59, 68};
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++) {
-            float x = offsets[i], X = offsets[i + 1], z = offsets[j], Z = offsets[j + 1];
-            b.mesh.insert(b.mesh.end(), {vertex(x, z), vertex(X, z), vertex(X, Z), vertex(x, z), vertex(X, Z),
-                                         vertex(x, Z)});
-        }
-    // Irregular banks and reeds only on the perimeter, never between water cells.
-    for (auto dir : directions) {
-        vec3 out(dir.x, 0, dir.y);
-        if (!shore(out))
+    for (int i = 0; i < span; i++) {
+        float next = std::min(span, i + 1.f);
+        vec3 left = lip(i), right = lip(next);
+        vec3 bank0 = edge(i, 0, .09f), bank1 = edge(next, 0, .09f);
+        b.quad(edge(i, -1.8f, -.4f), edge(next, -1.8f, -.4f), bank1, bank0, {.12, .135, .053}, 2);
+        b.quad(bank0, bank1, right, left, {.12, .135, .053}, 2);
+        b.quad(left, right, edge(next, 1.9f, -.17f), edge(i, 1.9f, -.17f), {.21, .164, .095}, 11);
+        if (simplex(vec2(left.x, left.z) * .21f) < .19f)
             continue;
-        vec3 along = cross(out, Y);
-        auto edge = [&](float s, float inset, float y) {
-            return center + out * (68 - inset) + along * s + Y * y;
-        };
-        auto lip = [&](float s) {
-            vec3 p = edge(s, 0, 0);
-            float r = simplex(vec2(p.x, p.z) * .11f);
-            return edge(s, .68f + r * .54f, .12f + .075f * r);
-        };
-        for (int i = -68; i < 68; i++) {
-            vec3 left = lip(i), right = lip(i + 1);
-            vec3 bank0 = edge(i, 0, .09f), bank1 = edge(i + 1, 0, .09f);
-            b.quad(edge(i, -1.8f, -.4f), edge(i + 1, -1.8f, -.4f), bank1, bank0, {.12, .135, .053}, 2);
-            b.quad(bank0, bank1, right, left, {.12, .135, .053}, 2);
-            b.quad(left, right, edge(i + 1, 1.9f, -.17f), edge(i, 1.9f, -.17f), {.21, .164, .095}, 11);
-            if (simplex(vec2(left.x, left.z) * .21f) < .19f)
-                continue;
-            for (int j = 0; j < 7; j++) {
-                float h = .42f + .34f * sin(i * 45.f + j * 27.f);
-                vec3 root = mix(left, right, j / 7.f) - out * h - Y * .17f;
-                b.tri(root - along * .065f, root + along * .065f, root + Y * (h + .26f) + along * (h - .37f),
-                      {.14f + h * .09f, .17f + h * .11f, .041f});
-            }
+        for (int j = 0; j < 7; j++) {
+            float h = .42f + .34f * sin(i * 45.f + j * 27.f);
+            vec3 root = mix(left, right, j / 7.f) - out * h - Y * .17f;
+            b.tri(root - along * .065f, root + along * .065f, root + Y * (h + .26f) + along * (h - .37f),
+                  {.14f + h * .09f, .17f + h * .11f, .041f});
         }
     }
+}
+
+void water(Builder &b, const WaterField &field) {
+    if (field.field.empty())
+        return;
+    auto vertex = [&](int x, int z) { return Vertex{field.point(x, z), Y, {field.at(x, z), 0, 0}, 7}; };
+    // Clip each triangle to the same zero contour used by vehicle contact.
+    auto emit = [&](std::array<Vertex, 3> tri) {
+        Vertex poly[4];
+        int count = 0;
+        vec3 ends[2], wet{};
+        int crossings = 0;
+        for (int i = 0; i < 3; i++) {
+            Vertex a = tri[i], c = tri[(i + 1) % 3];
+            if (a.color.x > 0) {
+                poly[count++] = a;
+                wet = a.p;
+            }
+            if ((a.color.x > 0) != (c.color.x > 0)) {
+                vec3 p = mix(a.p, c.p, a.color.x / (a.color.x - c.color.x));
+                ends[crossings++] = p;
+                poly[count++] = {p, Y, {}, 7};
+            }
+        }
+        if (crossings == 2)
+            shoreline(b, ends[0], ends[1], wet);
+        for (int i = 2; i < count; i++)
+            b.mesh.insert(b.mesh.end(), {poly[0], poly[i - 1], poly[i]});
+    };
+    for (int z = 0; z < field.size - 1; z++)
+        for (int x = 0; x < field.size - 1; x++) {
+            auto a = vertex(x, z), c = vertex(x + 1, z + 1);
+            emit({a, vertex(x + 1, z), c});
+            emit({a, c, vertex(x, z + 1)});
+        }
 }
 
 Mesh world(const Course &track) {
@@ -230,11 +328,10 @@ Mesh world(const Course &track) {
     }
     for (auto &bore : track.tunnels)
         tunnel(b, bore);
+    water(b, track.water);
     for (auto &[a, k] : track.props) {
         if (k == 'F') {
             tree(a.p);
-        } else if (k == 'W') {
-            water(b, track, a.p);
         } else if (k == 'Y') {
             b.box(a, {0, 4, 0}, {16, 8, 16}, white);
             b.box(a, {0, 8, 0}, {18, .75, 18}, red);
@@ -257,8 +354,10 @@ Mesh world(const Course &track) {
                 b.box(blade, {23, 0, 0}, {2, 1.23, .51}, red);
             }
         } else if (k == 'Z') {
-            b.box(a, {0, .7, 0}, {2, 1.4, 1.25}, red);
-            b.box(a, {0, .91, 0}, {2.02, .32, 1.27}, white);
+            b.box(a, {0, .65, 0}, {8.5, 1.4, 1.25}, red);
+            for (int i = -3; i <= 3; i += 2)
+                b.box(a, {i, .65, 0}, {1, 1.41, 1.27}, white);
+            b.box(a, {0, 1.41, 0}, {8.5, .11, 1.26}, black);
         }
     }
     for (size_t i = 1; i < track.path.size(); i++) {

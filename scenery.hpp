@@ -203,3 +203,35 @@ void vehicle(Builder &b, Frame a, float travel, bool braking) {
     for (int i = 0; i < 5; i++)
         b.box(a, {0, .949f + i * .028f, -1.89f + i * .12f}, {1.27, .039, .08}, black);
 }
+
+void crashEffects(Builder &b, const Race &race) {
+    const Frame &car = race.body;
+    float t = race.elapsed;
+    float damage = smoothstep(0.f, .14f, t);
+    for (auto &v : b.mesh) {
+        vec3 local = v.p - car.p;
+        float z = dot(local, car.f), x = dot(local, car.r), y = dot(local, car.up());
+        float crush = damage * smoothstep(.48f, 2.2f, z + .38f * race.side * x);
+        v.p -= car.f * (.96f * crush);
+        v.p += car.up() * (.27f * crush * sin(z * 9 + x * 2) - damage * .66f * std::max(y - .81f, 0.f));
+        v.p -= car.r * (race.side * crush * .46f);
+        v.color *= 1 - .68f * crush;
+        if (v.mat == 5)
+            v.mat = 0;
+    }
+    if (t > 1.5f)
+        return;
+    const Frame &hit = race.impact;
+    for (int i = 0; i < 84; ++i) {
+        float speed = 2 + (i * 13 % 23) * .54f;
+        float height = .38f + t * (2 + i % 11 - 10 * t);
+        if (height < 0)
+            continue;
+        Frame shard = hit.turned(i * 2.4f + t * 7);
+        shard.p = hit.at(race.side + t * speed * cos(i * 2.4f), height, t * speed * sin(i * 2.4f));
+        if (i % 4)
+            b.box(shard, {}, {.023, .028, .24}, {1, .26, .015}, 5);
+        else
+            b.box(shard, {}, {.18, .09, .32}, i % 8 ? black : red);
+    }
+}

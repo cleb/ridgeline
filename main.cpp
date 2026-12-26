@@ -25,15 +25,43 @@ int test() {
     slow.s = c.path[c.ends[2]].s + 58;
     slow.v = 6;
     slow.step(c, .01, 0, 0, 0);
-    if (!slow.failed)
+    if (slow.state != State::Falling)
         return 3;
+    float startHeight = slow.body.p.y;
+    for (int i = 0; i < 120; ++i)
+        slow.step(c, 1.f / 120, 1, 0, 1);
+    if (slow.state != State::Falling || slow.body.p.y >= startHeight - 3)
+        return 6;
+    for (int i = 0; i < 600; ++i)
+        slow.step(c, 1.f / 120, 1, 0, 1);
+    if (slow.state != State::Crashed || slow.v != 0 || slow.body.up().y >= 0)
+        return 7;
+    Race stalled;
+    stalled.s = c.path[c.ends[2]].s + 25;
+    for (int i = 0; i < 60; ++i)
+        stalled.step(c, 1.f / 120, 0, 1, 0);
+    if (stalled.state != State::Falling || stalled.velocity.y >= 0)
+        return 10;
+    Race straight;
+    for (int i = 0; i < 2400; ++i)
+        straight.step(c, 1.f / 120, 1, 0, 0);
+    if (straight.state != State::Crashed || straight.yaw != 0 || straight.s < c.path[c.ends[5]].s ||
+        straight.s >= c.path[c.ends[6]].s || straight.side != -1)
+        return 8;
+    Race tap;
+    tap.v = 7;
+    tap.x = 4.4f;
+    tap.yaw = .4f;
+    tap.step(c, .01f, 1, 0, 0);
+    if (tap.state != State::Driving || tap.v != 0)
+        return 9;
     Race race;
-    for (int i = 0; i < 12000 && !race.done && !race.failed; i++) {
-        float curve = dot(c.sample(race.s + 1).f - c.sample(race.s).f, c.sample(race.s).r);
-        float steer = clamp((.74f * curve * race.v * race.v - 6 * race.x - race.lateral) / 41, -1.f, 1.f);
+    for (int i = 0; i < 12000 && race.state == State::Driving; i++) {
+        float desired = c.sample(race.s + race.v * .1f).heading - .05f * race.x;
+        float steer = clamp((desired - race.yaw) * 9.f, -1.f, 1.f);
         race.step(c, 1.f / 120, 1, 0, steer);
     }
-    if (!race.done || race.failed || race.time > 45)
+    if (race.state != State::Finished || race.time > 45)
         return 4;
     if (!Course("LLLL").closed || Course("SOH").closed)
         return 5;
@@ -85,17 +113,17 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::End();
     panel("keys", 22, h - 22, 0, 1);
     ui::TextColored(mint, "TAB  Workshop     C  Camera     R  Retry     P  Pause");
-    if (!r.s)
+    if (r.state == State::Crashed && r.elapsed >= 1.35f)
+        ui::TextColored({1, .38f, .18f, 1}, "GAME OVER    /    R  Restart");
+    else if (!r.s)
         ui::TextUnformatted("W  Accelerate     A / D  Steer     S  Brake");
     ui::End();
-    if (r.failed || r.done || pause) {
+    if (r.state == State::Finished || pause) {
         panel("result", w * .5f, h * .36f, .5f, .5f);
         ui::PushFont(nullptr, 30);
-        ui::TextColored(mint, "%s", r.failed ? "Lost contact" : r.done ? "Finish" : "Paused");
+        ui::TextColored(mint, "%s", r.state == State::Finished ? "Finish" : "Paused");
         ui::PopFont();
-        if (r.failed)
-            ui::TextUnformatted("Enter the loop faster.   R  Retry");
-        else if (r.done)
+        if (r.state == State::Finished)
             ui::Text("%.2f seconds     R  Race again", r.time);
         else
             ui::TextUnformatted("P  Resume");
@@ -282,17 +310,24 @@ int main(int argc, char **argv) try {
                     race.step(c, step, gas, brake, steer);
                     dt -= step;
                 }
-                if (race.done && (!best || race.time < best))
+                if (race.state == State::Finished && (!best || race.time < best))
                     best = race.time;
             }
-            Frame a = c.sample(race.s);
-            a.p += a.r * race.x;
-            up = a.up();
-            eye = hood ? a.at(0, 1.37, .55) : a.at(0, 3.08, -7.36);
-            target = a.at(race.lateral * .135f, hood ? 1.21f : 1.04f, 9);
-            a.f = normalize(a.f + a.r * (race.lateral / (race.v + 8)));
-            a.r = cross(a.f, up);
-            vehicle(dynamic, a, race.s, brake);
+            Frame a = race.pose(c);
+            if (race.state == State::Falling || race.state == State::Crashed) {
+                up = Y;
+                target = a.at(0, .65f);
+                eye = target + race.cameraOffset;
+                if (race.state == State::Crashed && !race.side)
+                    eye = target + race.cameraOffset * (1 - .47f * smoothstep(0.f, 1.6f, race.elapsed));
+            } else {
+                up = a.up();
+                eye = hood ? a.at(0, 1.37, .55) : a.at(0, 3.08, -7.36);
+                target = a.at(0, hood ? 1.21f : 1.04f, 9);
+            }
+            vehicle(dynamic, a, race.s, brake && race.state == State::Driving);
+            if (race.state == State::Crashed)
+                crashEffects(dynamic, race);
             hud(c, race, best, pause);
         }
         mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .08f,

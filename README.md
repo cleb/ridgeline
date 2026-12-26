@@ -28,9 +28,11 @@ course and driving simulation checks without opening a window.
 | Tab | Switch between workshop and driving (resets the run) |
 | Esc | Quit |
 
-Keep accelerating through the loops. Steer into banked bends to avoid losing speed
-against the rail. The arcade handling follows the road surface, not a free-roaming
-vehicle simulation. A run ends at the finish or when you lose contact in a loop.
+Keep accelerating through the loops. Steer into bends yourself: releasing the
+steering keys holds your heading. A slow rail impact stops the car; steer away
+and accelerate to recover. Hitting a rail at 72 km/h or faster ends the run.
+If you lose grip in a loop, the car falls under gravity and crashes on impact.
+Press R to restart.
 
 ## Workshop
 

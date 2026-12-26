@@ -15,6 +15,12 @@ void main(){
     n=normal;
     albedo=color;
     mat=material;
+    if(mat==15.){
+        float fade=smoothstep(17.,34.,distance(p,cam.eye.xyz));
+        float gust=sin(dot(p.xz,vec2(.61,.33))+cam.effects.x*2.);
+        p.x+=normal.y*(.038*gust+.025*sin(normal.z));
+        p.y-=normal.y*.4*fade;
+    }
     vec3 right=normalize(cross(vec3(0,1,0),sun));
     vec3 d=p-cam.center.xyz;
     light=vec3(dot(d,right)/112.,dot(d,cross(sun,right))/112.,.5-dot(d,sun)/440.);

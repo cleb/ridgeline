@@ -288,6 +288,58 @@ void water(Builder &b, const WaterField &field) {
         }
 }
 
+struct Meadow {
+    vec3 center{};
+    Mesh blades;
+    void draw(Builder &b, const Course &track, vec3 eye) {
+        if (blades.empty() || distance(eye, center) > 6) {
+            center = floor(eye);
+            rebuild(track);
+        }
+        b.mesh.insert(b.mesh.end(), blades.begin(), blades.end());
+    }
+    void rebuild(const Course &track) {
+        // Anchor nearby grass to world cells and keep the road clear.
+        constexpr int size = meadowSize, radius = size / 2;
+        bool road[size][size]{};
+        blades.clear();
+        for (auto &f : track.path) {
+            int x = int(floor(f.p.x - center.x)) + radius, z = int(floor(f.p.z - center.z)) + radius;
+            for (int i = std::max(0, x - 8); i <= std::min(size - 1, x + 8); i++)
+                for (int j = std::max(0, z - 8); j <= std::min(size - 1, z + 8); j++) {
+                    vec2 d(center.x + i - radius + .5f - f.p.x, center.z + j - radius + .5f - f.p.z);
+                    if (dot(d, d) < 7.5f * 7.5f)
+                        road[i][j] = true;
+                }
+        }
+        for (int i = 0; i < size; ++i)
+            for (int j = 0; j < size; ++j) {
+                if (road[i][j])
+                    continue;
+                vec3 cell(center.x + i - radius, 0, center.z + j - radius);
+                if (track.water.depth(cell) > -1.5f)
+                    continue;
+                float lush = .5f + .5f * simplex(vec2(cell.x, cell.z) * .19f);
+                unsigned key = unsigned(int(cell.x)) * 73856093u ^ unsigned(int(cell.z)) * 19349663u;
+                std::minstd_rand seed((key ^ (key >> 16)) * 0x7feb352du);
+                auto rand = [&]() { return std::generate_canonical<float, 20>(seed); };
+                for (int k = 0; k < 2; ++k) {
+                    vec3 p = cell + vec3(rand(), 0, rand());
+                    p.y = track.ground(p) - .025f;
+                    float angle = piF * (.5f * k + rand() * .47f);
+                    vec3 side = vec3(cos(angle), 0, sin(angle)) * (.42f + rand() * .32f);
+                    float height = .12f + .15f * lush + .12f * rand();
+                    vec3 tint = mix(vec3(.16, .24, .044), vec3(.42, .35, .095), rand() * (1 - lush));
+                    float phase = rand() * 100;
+                    for (int v : {0, 1, 2, 2, 1, 3}) {
+                        float u = v & 1, y = v >> 1;
+                        blades.push_back({p + side * (2 * u - 1) + Y * (height * y), {u, y, phase}, tint, 15});
+                    }
+                }
+            }
+    }
+};
+
 Mesh world(const Course &track) {
     Builder b;
     b.box({}, vec3(0), vec3(1000), white, -1);
@@ -299,8 +351,8 @@ Mesh world(const Course &track) {
         }
     std::mt19937 gen(75);
     auto rand = [&]() { return std::generate_canonical<float, 20>(gen); };
-    auto tree = [&](vec3 p, float scale = 1.f) {
-        float h = (6 + rand() * 16) * scale;
+    auto tree = [&](vec3 p) {
+        float h = 6 + rand() * 16;
         vec3 green = vec3(.13, .24, .104) * (.57f + rand() * .78f);
         float phase = rand() * piF, width = h * (.2f + .13f * rand());
         for (int k = 0; k < 3; k++) {
@@ -308,7 +360,7 @@ Mesh world(const Course &track) {
             vec3 side = width * vec3(cos(a), 0, sin(a));
             for (int j : {0, 1, 2, 2, 1, 3}) {
                 float u = j & 1, v = j >> 1;
-                b.mesh.push_back({p + side * (u * 2 - 1) + Y * (v * h - 1.3f * scale), {u, v, 0}, green, 6});
+                b.mesh.push_back({p + side * (u * 2 - 1) + Y * (v * h - 1.3f), {u, v, 0}, green, 6});
             }
         }
     };
@@ -326,58 +378,6 @@ Mesh world(const Course &track) {
             tree(p);
         }
     }
-    // Bin the road samples once so meadow patches can follow even tightly curved verges.
-    constexpr int bins = gridSize * int(tileSize) / 16 + 2;
-    auto bin = [](vec3 p) {
-        return ivec2(floor((vec2(p.x, p.z) + tileSize * .5f) / 16.f)) + bins / 2;
-    };
-    std::vector<std::vector<vec2>> roadsides(bins * bins);
-    for (auto &f : track.path) {
-        ivec2 cell = bin(f.p);
-        roadsides[cell.y * bins + cell.x].push_back({f.p.x, f.p.z});
-    }
-    auto clear = [&](vec3 p) {
-        if (track.water.depth(p) > -1.5f)
-            return false;
-        ivec2 cell = bin(p);
-        for (int j = std::max(0, cell.y - 1); j <= std::min(bins - 1, cell.y + 1); j++)
-            for (int i = std::max(0, cell.x - 1); i <= std::min(bins - 1, cell.x + 1); i++)
-                for (vec2 road : roadsides[j * bins + i])
-                    if (distance(road, vec2(p.x, p.z)) < 8.5f)
-                        return false;
-        return true;
-    };
-    for (int x = -1200; x < 1200; x += 11)
-        for (int z = -1200; z < 1200; z += 11) {
-            if (abs(x - track.center.x) > track.half.x + 170 || abs(z - track.center.z) > track.half.z + 170)
-                continue;
-            std::minstd_rand meadow(1 + (x + 1200) * 2400 + z + 1200);
-            auto scatter = [&]() { return std::generate_canonical<float, 20>(meadow); };
-            vec3 patch(x + scatter() * 11, 0, z + scatter() * 11);
-            float density = simplex(vec2(patch.x, patch.z) * .024f);
-            if (density < -.32f)
-                continue;
-            vec3 leaf = mix(vec3(.086, .15, .032), vec3(.36, .29, .071), scatter() * scatter());
-            for (int i = 0; i < 5 + density * 4; i++) {
-                vec3 p = patch + vec3(scatter() - .5f, 0, scatter() - .5f) * 7.f;
-                if (!clear(p))
-                    continue;
-                p.y = track.ground(p);
-                if (i == 0 && density > .23f)
-                    tree(p, .07f + scatter() * .12f);
-                float h = .22f + scatter() * .48f;
-                for (int blade = 0; blade < 8; blade++) {
-                    float angle = blade * 2.4f;
-                    vec3 out(cos(angle), 0, sin(angle)), side = cross(Y, out) * (.075f * h);
-                    vec3 root = p + out * (scatter() * .55f * h) - .04f * Y;
-                    vec3 tip = root + (out * .4f + Y * (.55f + scatter() * .65f)) * h;
-                    vec3 normal = normalize(Y + out * .45f);
-                    b.mesh.push_back({root - side, normal, leaf * .55f, 0});
-                    b.mesh.push_back({root + side, normal, leaf * .55f, 0});
-                    b.mesh.push_back({tip, normal, leaf * 1.6f, 0});
-                }
-            }
-        }
     for (auto &bore : track.tunnels)
         tunnel(b, bore);
     water(b, track.water);

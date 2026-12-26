@@ -319,6 +319,7 @@ int main(int argc, char **argv) try {
     Race race;
     Dust dust;
     TireTrails trails;
+    Meadow meadow;
     float best = 0;
     bool edit = false, pause = false, hood = false;
     double prev = glfwGetTime();
@@ -356,6 +357,7 @@ int main(int argc, char **argv) try {
         if ((!edit || editor.preview) && editor.map != active && editor.map.start() >= 0) {
             active = editor.map;
             c = Course(active);
+            meadow = {};
             renderer.upload(world(c));
             best = 0;
         }
@@ -422,6 +424,7 @@ int main(int argc, char **argv) try {
             if (race.state == State::Splash)
                 spray(particles, race, eye, target);
             trails.draw(dynamic, eye);
+            meadow.draw(dynamic, c, eye);
             hud(c, race, best, pause);
         }
         mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .28f,

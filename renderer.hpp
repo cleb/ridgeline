@@ -8,6 +8,7 @@ struct Vertex {
     float mat;
 };
 using Mesh = std::vector<Vertex>;
+constexpr int meadowSize = 84;
 struct Camera {
     glm::mat4 vp;
     glm::vec4 eye, center;

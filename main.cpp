@@ -134,8 +134,15 @@ int test() {
         pass.s = tileSize;
         pass.v = 25;
         pass.x = offset;
-        for (int i = 0; i < 1200 && pass.state == State::Driving; i++)
-            pass.step(roll, 1.f / 120, 1, 0, 0);
+        Race missed = pass;
+        for (int i = 0; i < 1200 && missed.state == State::Driving; i++)
+            missed.step(roll, 1.f / 120, 1, 0, 0);
+        if (missed.state != State::Falling || missed.yaw != 0)
+            return 36;
+        for (int i = 0; i < 1200 && pass.state == State::Driving; i++) {
+            float desired = roll.sample(pass.s + pass.v * .1f).heading - .05f * pass.x;
+            pass.step(roll, 1.f / 120, 1, 0, clamp((desired - pass.yaw) * 9.f, -1.f, 1.f));
+        }
         if (pass.state != State::Finished || pass.grass)
             return 23;
     }
@@ -283,7 +290,7 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
         ui::TextColored({1, .38f, .18f, 1}, "GAME OVER    /    R  Restart");
     else if (r.state == State::Driving && !r.grass &&
              (c.sample(r.s).kind == 'Q' || c.sample(std::min(r.s + 65, c.spans[r.span].y)).kind == 'Q'))
-        ui::TextColored(mint, "ROLL   /   90+ km/h   /   Stay centered and hold throttle");
+        ui::TextColored(mint, "ROLL   /   90+ km/h   /   Steer right in, left out");
     else if (!r.s)
         ui::TextUnformatted("W  Accelerate     A / D  Steer     S  Brake");
     ui::End();

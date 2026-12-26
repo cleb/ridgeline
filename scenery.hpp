@@ -299,8 +299,8 @@ Mesh world(const Course &track) {
         }
     std::mt19937 gen(75);
     auto rand = [&]() { return std::generate_canonical<float, 20>(gen); };
-    auto tree = [&](vec3 p) {
-        float h = 6 + rand() * 16;
+    auto tree = [&](vec3 p, float scale = 1.f) {
+        float h = (6 + rand() * 16) * scale;
         vec3 green = vec3(.13, .24, .104) * (.57f + rand() * .78f);
         float phase = rand() * piF, width = h * (.2f + .13f * rand());
         for (int k = 0; k < 3; k++) {
@@ -308,7 +308,7 @@ Mesh world(const Course &track) {
             vec3 side = width * vec3(cos(a), 0, sin(a));
             for (int j : {0, 1, 2, 2, 1, 3}) {
                 float u = j & 1, v = j >> 1;
-                b.mesh.push_back({p + side * (u * 2 - 1) + Y * (v * h - 1.3f), {u, v, 0}, green, 6});
+                b.mesh.push_back({p + side * (u * 2 - 1) + Y * (v * h - 1.3f * scale), {u, v, 0}, green, 6});
             }
         }
     };
@@ -326,6 +326,58 @@ Mesh world(const Course &track) {
             tree(p);
         }
     }
+    // Bin the road samples once so meadow patches can follow even tightly curved verges.
+    constexpr int bins = gridSize * int(tileSize) / 16 + 2;
+    auto bin = [](vec3 p) {
+        return ivec2(floor((vec2(p.x, p.z) + tileSize * .5f) / 16.f)) + bins / 2;
+    };
+    std::vector<std::vector<vec2>> roadsides(bins * bins);
+    for (auto &f : track.path) {
+        ivec2 cell = bin(f.p);
+        roadsides[cell.y * bins + cell.x].push_back({f.p.x, f.p.z});
+    }
+    auto clear = [&](vec3 p) {
+        if (track.water.depth(p) > -1.5f)
+            return false;
+        ivec2 cell = bin(p);
+        for (int j = std::max(0, cell.y - 1); j <= std::min(bins - 1, cell.y + 1); j++)
+            for (int i = std::max(0, cell.x - 1); i <= std::min(bins - 1, cell.x + 1); i++)
+                for (vec2 road : roadsides[j * bins + i])
+                    if (distance(road, vec2(p.x, p.z)) < 8.5f)
+                        return false;
+        return true;
+    };
+    for (int x = -1200; x < 1200; x += 11)
+        for (int z = -1200; z < 1200; z += 11) {
+            if (abs(x - track.center.x) > track.half.x + 170 || abs(z - track.center.z) > track.half.z + 170)
+                continue;
+            std::minstd_rand meadow(1 + (x + 1200) * 2400 + z + 1200);
+            auto scatter = [&]() { return std::generate_canonical<float, 20>(meadow); };
+            vec3 patch(x + scatter() * 11, 0, z + scatter() * 11);
+            float density = simplex(vec2(patch.x, patch.z) * .024f);
+            if (density < -.32f)
+                continue;
+            vec3 leaf = mix(vec3(.086, .15, .032), vec3(.36, .29, .071), scatter() * scatter());
+            for (int i = 0; i < 5 + density * 4; i++) {
+                vec3 p = patch + vec3(scatter() - .5f, 0, scatter() - .5f) * 7.f;
+                if (!clear(p))
+                    continue;
+                p.y = track.ground(p);
+                if (i == 0 && density > .23f)
+                    tree(p, .07f + scatter() * .12f);
+                float h = .22f + scatter() * .48f;
+                for (int blade = 0; blade < 8; blade++) {
+                    float angle = blade * 2.4f;
+                    vec3 out(cos(angle), 0, sin(angle)), side = cross(Y, out) * (.075f * h);
+                    vec3 root = p + out * (scatter() * .55f * h) - .04f * Y;
+                    vec3 tip = root + (out * .4f + Y * (.55f + scatter() * .65f)) * h;
+                    vec3 normal = normalize(Y + out * .45f);
+                    b.mesh.push_back({root - side, normal, leaf * .55f, 0});
+                    b.mesh.push_back({root + side, normal, leaf * .55f, 0});
+                    b.mesh.push_back({tip, normal, leaf * 1.6f, 0});
+                }
+            }
+        }
     for (auto &bore : track.tunnels)
         tunnel(b, bore);
     water(b, track.water);
@@ -396,6 +448,16 @@ Mesh world(const Course &track) {
             strip(-.07, .021, .07, .021, white);
         for (float d : {-1.f, 1.f}) {
             if (loose) {
+                if (c.kind == 'D') {
+                    auto shoulder = [d](const Frame &f, float edge) {
+                        vec3 p = f.at(d * 6, 0);
+                        float spread = .88f + .55f * simplex(vec2(p.x, p.z) * .38f);
+                        float x = d * (6 + edge * spread);
+                        return Vertex{f.at(x, edge * (turf + .01f)), f.up(), {x, f.s, edge}, 9};
+                    };
+                    auto l = shoulder(a, 0), r = shoulder(a, 1), L = shoulder(c, 0), R = shoulder(c, 1);
+                    b.mesh.insert(b.mesh.end(), {l, r, R, l, R, L});
+                }
                 if (int(a.s / 16) != int(c.s / 16)) {
                     b.box(a, {6.45f * d, .38f, 0}, {.13, .96, .13},
                           c.kind == 'D' ? white : vec3(.035, .19, .48));

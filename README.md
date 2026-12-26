@@ -33,9 +33,9 @@ on the descent, then straighten out as the exit bends back to the grid.
 Releasing the steering keys holds your heading, not the road's.
 
 For the **Roll** (corkscrew), line up with the turquoise stripe before entry.
-Aim for at least 90 km/h, keep accelerating, and make small steering corrections.
-The road banks all the way around you; don't turn the steering to follow the
-rotation of the horizon. Coasting can leave you too slow to stay inverted.
+Aim for at least 90 km/h and keep accelerating. Steer right in short taps on
+the way up, then steer left after the midpoint to straighten out. Follow the
+stripe, not the horizon. Coasting can leave you too slow to stay inverted.
 
 Tire grip limits how quickly the car can change direction. Hard turns and
 braking can start a slide. Slow down before ice, and countersteer early:

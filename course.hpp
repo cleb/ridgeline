@@ -141,6 +141,8 @@ struct Course {
                     b.f = normalize(a.f * tileSize + (a.r * cs + Y * sn) * (8 * rate) +
                                     Y * (13 * piF * sin(u)));
                     b.r = normalize(cross(b.f, Y * cs - a.r * sn));
+                    // Unwrap the helix: its circumference is lateral travel in the banked frame.
+                    b.heading += std::atan2(8 * rate, tileSize);
                 }
                 if (c == 'K') {
                     float side = layout.get(cell).dir == in ? 1 : -1;
@@ -547,11 +549,11 @@ struct Race {
                       0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
         if (!jumping) {
-            float turn = steer * std::min(a.kind == 'Q' ? .52f : 1.12f, std::max(.55f, v * .09f)) * dt;
+            float turn = steer * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
             yaw += turn;
             float lateralGrip = a.kind == 'I'                                     ? 3.1f
                                 : a.kind == 'D'                                   ? 16.f
-                                : a.kind == 'B' || a.kind == 'O' || a.kind == 'K' ? 48.f
+                                : a.kind == 'B' || a.kind == 'O' || a.kind == 'K' || a.kind == 'Q' ? 48.f
                                                                                   : 33.f;
             traction(dt, turn, lateralGrip, brake);
         }

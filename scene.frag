@@ -84,15 +84,22 @@ void main(){
             N=normalize(vec3(-V.x,.75,-V.z));
         }
         vec2 uv=p.xz+p.y*vec2(.73,.41);
+        float exposure=fbm(uv*.027+13.);
         if(mat==1.){
             float grain=noise(uv*145.)-.5;
-            base*=.73+.46*fbm(uv*.6)+grain*.57;
+            float aggregate=fbm(uv*.6);
+            float repairs=smoothstep(.67,.71,fbm(uv*.18)+.12*(aggregate-.5));
+            base*=.46+.57*exposure+.46*aggregate+grain*.57;
+            base=mix(base,base*vec3(.55,.59,.62),repairs);
             N=normalize(N+vec3(.04*grain,0,.023*grain));
         }
         if(mat==2.){
             float patches=fbm(uv*.064);
             base=mix(base*.68,vec3(.25,.238,.082),smoothstep(.3,.78,fbm(uv*.014)));
             base*=.31+patches+.43*noise(uv*8.)+.33*noise(uv*48.);
+            base*=mix(vec3(.62,.81,.59),vec3(1.32,1.09,.84),exposure);
+            float blooms=smoothstep(.64,.8,patches)*smoothstep(.83,.92,noise(uv*14.));
+            base+=vec3(.72,.56,.21)*blooms*(1.-smoothstep(25.,80.,dist));
             base=mix(base,vec3(.24,.203,.174)*(.32+fbm(uv*.22)),smoothstep(.15,.52,1.-N.y));
             base=mix(base,vec3(.89,.91,.94),smoothstep(154.,207.,p.y+patches*76.)*smoothstep(.5,.86,N.y));
         }
@@ -100,6 +107,7 @@ void main(){
         if(mat==7.){
             float t=cam.effects.x;
             vec2 q=uv*vec2(.57,1.12);
+            q+=vec2(3.,-2.)*exposure;
             vec2 swell=vec2(sin(q.x+q.y+t*1.4)+sin(q.y*2.-t),cos(q.y-q.x*.6+t*1.3));
             vec2 ripples=vec2(fbm(q*3.+vec2(t*.75,t*.31)),fbm(q*4.-vec2(t*.61,t*.54)))-.5;
             vec2 slope=.026*swell+.29*ripples+.032*(noise(q*26.+t)-.5);
@@ -120,7 +128,7 @@ void main(){
             vec2 q=uv+vec2(fbm(uv*1.5),fbm(uv*2.1+17.))*.29;
             float crack=seams(q*.58);
             float fissure=1.-smoothstep(.002,.016,crack);
-            float frost=smoothstep(.47,.78,fbm(q*.42)+noise(uv*22.)*.11);
+            float frost=smoothstep(.47,.78,fbm(q*.42)+noise(uv*22.)*.11+.54*(exposure-.5));
             float powder=smoothstep(3.6,6.,abs(albedo.x)+noise(uv*1.7));
             base=mix(vec3(.032,.129,.19),vec3(.41,.72,.83),frost);
             base+=vec3(.6,.84,.97)*(fissure*.69+powder*.81+.16*exp(-crack*20.));
@@ -129,10 +137,20 @@ void main(){
         if(mat==9.){
             vec2 road=albedo.xy;
             float grain=noise(uv*100.);
-            float stones=smoothstep(.71,.93,noise(uv*23.));
-            base=mix(vec3(.106,.042,.018),vec3(.375,.191,.081),fbm(uv*.82));
-            base*=.51+.48*grain+.42*noise(road*vec2(15.,.88));
+            float loose=fbm(uv*.32);
+            float stones=smoothstep(.71,.93,noise(uv*23.)+.32*(loose-.5));
+            float clay=smoothstep(.24,.74,exposure+.45*(loose-.5));
+            base=mix(vec3(.086,.034,.014),vec3(.46,.26,.119),clay);
+            float drift=1.9*(noise(vec2(road.y*.048,7.))-.5);
+            float rut=abs(abs(road.x-drift)-.86)+.12*(loose-.5);
+            float wear=(1.-smoothstep(.09,.42,rut))*smoothstep(.27,.68,loose);
+            base*=.39+.43*grain+.39*noise(road*vec2(15.,.88))+.38*fbm(uv*.82);
+            base*=1.-.46*wear;
             base+=vec3(.12,.095,.068)*stones;
+            if(albedo.z>0.){
+                float edge=smoothstep(.1,1.,albedo.z+.5*(noise(uv*4.)-.5));
+                base=mix(base,vec3(.14,.16,.046)*(.55+noise(uv*16.)),edge);
+            }
             N=normalize(N+vec3(noise(uv*31.)-.5,0.,grain-.5)*(.25+stones*.45));
         }
         if(mat==13.){
@@ -143,7 +161,7 @@ void main(){
         }
         if(mat==10.){
             float joints=step(.987,fract((p.x+p.z)*.25))+step(.978,fract(p.y*.67));
-            base*=(.58+.48*fbm(uv*.75)+.27*noise(uv*63.))*(1.-.29*joints);
+            base*=(.35+.46*exposure+.48*fbm(uv*.75)+.27*noise(uv*63.))*(1.-.29*joints);
             base*=.53+.47*smoothstep(0.,1.7,p.y);
         }
         if(mat==11.){

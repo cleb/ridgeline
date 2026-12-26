@@ -170,7 +170,7 @@ VkBuffer buffer;
 VkDeviceMemory memory;
 Vertex *mapped;
 uint32_t staticCount;
-constexpr size_t spare = 40000 + meadowSize * meadowSize * 12;
+constexpr size_t spare = 40000 + meadowSize * meadowSize * grassClumpsPerCell * 6;
 VkShaderModule shader(const char *file) {
     std::ifstream f(file, std::ios::binary | std::ios::ate);
     if (!f)

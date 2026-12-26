@@ -19,7 +19,7 @@ void main(){
         float fade=smoothstep(17.,34.,distance(p,cam.eye.xyz));
         float gust=sin(dot(p.xz,vec2(.61,.33))+cam.effects.x*2.);
         p.x+=normal.y*(.038*gust+.025*sin(normal.z));
-        p.y-=normal.y*.4*fade;
+        p.y-=normal.y*.6*fade;
     }
     vec3 right=normalize(cross(vec3(0,1,0),sun));
     vec3 d=p-cam.center.xyz;

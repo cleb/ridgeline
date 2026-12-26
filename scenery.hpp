@@ -323,12 +323,12 @@ struct Meadow {
                 unsigned key = unsigned(int(cell.x)) * 73856093u ^ unsigned(int(cell.z)) * 19349663u;
                 std::minstd_rand seed((key ^ (key >> 16)) * 0x7feb352du);
                 auto rand = [&]() { return std::generate_canonical<float, 20>(seed); };
-                for (int k = 0; k < 2; ++k) {
+                for (int k = 0; k < grassClumpsPerCell; ++k) {
                     vec3 p = cell + vec3(rand(), 0, rand());
                     p.y = track.ground(p) - .025f;
-                    float angle = piF * (.5f * k + rand() * .47f);
+                    float angle = piF * (k + rand()) / grassClumpsPerCell;
                     vec3 side = vec3(cos(angle), 0, sin(angle)) * (.42f + rand() * .32f);
-                    float height = .12f + .15f * lush + .12f * rand();
+                    float height = .18f + .225f * lush + .18f * rand();
                     vec3 tint = mix(vec3(.16, .24, .044), vec3(.42, .35, .095), rand() * (1 - lush));
                     float phase = rand() * 100;
                     for (int v : {0, 1, 2, 2, 1, 3}) {

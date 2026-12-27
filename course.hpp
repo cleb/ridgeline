@@ -603,8 +603,25 @@ struct Race {
         return false;
     }
 
+    void land(Frame surface) {
+        jumping = false;
+        vec3 normal = surface.up();
+        float impact = -dot(velocity, normal);
+        vec3 along = velocity + normal * impact;
+        float speed = length(along);
+        // A steep drop can wreck the car, but a glancing touchdown keeps its tangential speed.
+        if (impact > 24 || (impact > 12 && impact > speed))
+            return crash(surface, 1);
+        float facing = std::atan2(dot(body.f, surface.r), dot(body.f, surface.f));
+        yaw = surface.heading + facing;
+        slip = std::remainder(facing - std::atan2(dot(along, surface.r), dot(along, surface.f)), 2 * piF);
+        v = speed;
+        body = surface.turned(facing);
+    }
+
     void fly(const Course &track, float dt) {
         // Integrate in world space. The road below cannot turn or accelerate the car.
+        vec3 before = body.p;
         body.p += velocity * dt - Y * (4.905f * dt * dt);
         velocity.y -= 9.81f * dt;
         v = length(velocity);
@@ -643,14 +660,15 @@ struct Race {
             bool edge = a.seam || a.gap() || a.separate;
             if (gap < -.7f && !edge)
                 continue;
-            float impactSpeed = -dot(velocity, road.up());
-            if (rail || impactSpeed > 24 || (edge && gap < -.7f)) {
+            if (rail || (edge && gap < -.7f)) {
                 jumping = false;
                 return crash(body, offset < 0 ? -1 : 1);
             }
-            if (impactSpeed < 0 && !edge)
+            if (dot(velocity, road.up()) > 0 && !edge)
                 continue;
-            jumping = false;
+            land(road);
+            if (state == State::Crashed)
+                return;
             float from = s;
             int oldSpan = span;
             span = section;
@@ -659,10 +677,6 @@ struct Race {
             if (!grass && span == oldSpan && s - from < (travel - launchTravel) * 1.25f + 2)
                 credit(track, from);
             grass = false;
-            yaw = road.heading + std::atan2(dot(body.f, road.r), dot(body.f, road.f));
-            slip = std::remainder(yaw - road.heading - std::atan2(dot(velocity, road.r), dot(velocity, road.f)),
-                                  2 * piF);
-            v = length(velocity + road.up() * impactSpeed);
             return;
         }
         float ground = track.ground(body.p);
@@ -670,15 +684,22 @@ struct Race {
             jumping = false;
             return enterWater(track, velocity);
         }
+        if (track.blocked(body, before)) {
+            jumping = false;
+            return crash(body, 1);
+        }
         if (body.p.y > ground)
             return;
-        jumping = false;
-        body.p.y = ground;
-        body.f = cross(Y, body.r);
-        if (velocity.y < -15)
-            return crash(body, 1);
-        grass = true;
-        v = horizontal;
+        Frame surface;
+        surface.p = body.p;
+        track.alignToGround(surface);
+        surface.p.y = ground;
+        land(surface);
+        grass = state == State::Driving;
+    }
+
+    float steering(float steer, float dt, float maxRate) const {
+        return steer * std::min(maxRate, v * .09f) * dt;
     }
 
     // Tire force can turn the velocity vector only so far in one time step.
@@ -809,7 +830,7 @@ struct Race {
     }
     void offRoad(const Course &track, float dt, float gas, float brake, float steer) {
         v = clamp(v + dt * (gas * 7 - brake * 16 - 2.2f - .014f * v * v), 0.f, 66.f);
-        float turn = steer * .9f * dt;
+        float turn = steering(steer, dt, .9f);
         body = body.turned(turn);
         traction(dt, turn, 10.f, brake);
         vec3 before = body.p;
@@ -882,7 +903,7 @@ struct Race {
         v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
                   0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
-        float turn = steer * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
+        float turn = steering(steer, dt, 1.12f);
         yaw += turn;
         float lateralGrip = a.kind == 'I' ? 3.1f : a.kind == 'D' ? 16.f :
                             a.kind == 'B' || a.kind == 'O' || a.kind == 'K' || a.kind == 'Q' ? 48.f : 33.f;

@@ -64,6 +64,47 @@ int test() {
     straightMap.put({8, 8}, {'A', 0});
     straightMap.put({8, 7}, {'S', 0});
     Course sprint(straightMap);
+    for (bool grass : {false, true}) {
+        Race parked;
+        parked.s = 40;
+        parked.grass = grass;
+        parked.body = sprint.sample(parked.s);
+        if (grass)
+            parked.body.p = parked.body.at(12, turf);
+        Frame start = parked.pose(sprint);
+        for (int i = 0; i < 120; ++i)
+            parked.step(sprint, 1.f / 120, 0, 1, 1);
+        if (distance(start.f, parked.pose(sprint).f) > .001f)
+            return 67;
+        for (float forward : {8.f, 40.f}) {
+            Race drop;
+            drop.body = start;
+            drop.body.p.y += .1f;
+            drop.jumping = true;
+            drop.velocity = start.f * forward - Y * 18.f;
+            drop.v = length(drop.velocity);
+            drop.step(sprint, 1.f / 120, 0, 0, 0);
+            if (forward < 10 ? drop.state != State::Crashed
+                             : drop.state != State::Driving || drop.jumping || drop.grass != grass ||
+                                   abs(drop.v - forward) > .01f)
+                return 68;
+        }
+    }
+    Layout slope;
+    auto center = Terrain::node(Layout::center({8, 8}));
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -1; j <= 1; ++j)
+            slope.terrain.set(center + ivec2(i, j), j * 10);
+    Course downhill(slope);
+    Race glide;
+    glide.jumping = true;
+    glide.body.p.y = turf + .02f;
+    glide.velocity = {0, -28, -44};
+    glide.v = length(glide.velocity);
+    glide.step(downhill, 1.f / 120, 0, 0, 0);
+    glide.step(downhill, 1.f / 120, 0, 0, 0);
+    if (glide.state != State::Driving || !glide.grass || glide.jumping || glide.v < 50)
+        return 69;
     Race detour;
     for (int i = 0; i < 360; ++i)
         detour.step(sprint, 1.f / 120, 1, 0, 0);
@@ -314,7 +355,8 @@ int test() {
     Race high, noTurn;
     for (int i = 0; i < 2400 && noTurn.state == State::Driving; ++i)
         noTurn.step(elevated, 1.f / 120, 1, 0, 0);
-    if (noTurn.state != State::Crashed)
+    // At full throttle the car clears the outside rail and lands beyond the bend.
+    if (noTurn.state != State::Driving || !noTurn.grass || abs(noTurn.body.p.x) > .1f)
         return 52;
     for (int i = 0; i < 4000 && high.state == State::Driving; ++i) {
         float desired = elevated.sample(high.s + high.v * .1f).heading - .05f * high.x;

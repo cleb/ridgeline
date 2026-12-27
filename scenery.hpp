@@ -483,16 +483,18 @@ Mesh world(const Course &track) {
                           j == 7 ? red : metal);
                 }
             }
-            if (a.p.y > 2 && a.up().y > .88f && int(a.s / 12) != int(c.s / 12) &&
-                !(c.kind == 'U' && abs(c.phase - .5f) < .1f) && c.kind != 'Q') {
-                Frame post;
-                post.p = a.at(d * 4, -.4);
-                float height = post.p.y + 1.4f;
-                b.box(post, {0, -height * .5f, 0}, {.79, height, 1.15}, metal);
+            if (c.kind == 'B' && (a.r.y + c.r.y) * d > 0) {
+                vec3 low = a.at(d * 6, -.48f), high = c.at(d * 6, -.48f);
+                vec3 foot = low, nextFoot = high;
+                foot.y = nextFoot.y = turf;
+                b.quad(low, high, nextFoot, foot, {.24, .24, .22}, 10);
             }
         }
     }
-    for (int i = 0; i < (track.closed ? 1 : 2); i++) {
+    for (auto &post : track.supports)
+        b.box(post.frame, vec3(0), post.half * 2.f, metal);
+    int gates = track.path.empty() || track.path.front().kind != 'A' ? 0 : track.closed ? 1 : 2;
+    for (int i = 0; i < gates; i++) {
         Frame a = i ? track.sample(track.length()) : track.path.front();
         for (float d : {-1.f, 1.f}) {
             b.box(a, {d * 6.5f, 3, 0}, {.55, 8, .65}, black);

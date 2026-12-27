@@ -211,7 +211,7 @@ void main(){
         if(mat==10.)c+=base*vec3(.31,.23,.12)*(.6+.4*cos((p.x+p.z)*.7854))*(1.-shade);
         if(mat==5.)c=base*4.;
         if(mat==6.)c=base*(vec3(.57,.65,.77)+direct*.39);
-        float fog=1.-exp(-dist*(cam.eye.w<0.?.00012:.00104));
+        float fog=1.-exp(-dist*(cam.eye.w<0.?.000025:.00104));
         c=mix(c,vec3(.77,.83,.91)+vec3(.51,.29,.12)*pow(max(dot(-V,sun),0.),5.),fog);
     }
     if(cam.center.w<0.){

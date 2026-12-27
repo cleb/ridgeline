@@ -42,25 +42,33 @@ braking can start a slide. Slow down before ice, and countersteer early:
 the car can keep sliding sideways even after you straighten the wheels.
 Dirt retains the recent tracks of your rear tires until restart.
 
+To finish, drive at least 85% of the route in order. Short trips across the
+grass are fine. If you skip too much, the HUD shows where to rejoin.
+Driving the same stretch twice doesn't count as extra progress.
+
 Ordinary roads have open shoulders. Drive over the curb to cross the grass
-at reduced speed, then steer back onto the pavement. Trees, buildings and
+at reduced speed, then steer back onto the pavement. You can rejoin a bank
+from its low side, but the raised outer wall is solid. Trees, buildings and
 lakes can sit just beyond the verge. Water entry ends the run. On a slalom,
 slow down and weave left, right, left, right through the alternating gaps.
 
 ## Workshop
 
-Press **Tab** for the 16 x 16 map. Each tile spans 136 metres.
+Press **Tab** to edit directly on the 3D track. Each of the 16 x 16 tiles
+spans 136 metres. Toggle **Grid** to hide the guides without losing snapping.
+
+Scroll to zoom at the pointer, middle-drag to pan, and **Shift + middle-drag**
+to orbit and tilt. Press **F** to fit the entire map in a north-up overhead view.
 
 1. Choose **New**, then drag **Draw** through the grid. The first tile becomes
    the start, and corners follow the direction you drag. Finish a circuit by
    returning to the start from behind the orange arrow.
-2. Pick a brush to replace tiles. **R** or the mouse wheel rotates the brush.
+2. Pick a brush to replace tiles. **R** rotates the brush.
    Right-drag to erase. **Ctrl+Z** and **Ctrl+Y** undo and redo strokes.
 3. Follow the highlighted route from the start. A gap or mismatched connection
    ends the sprint. Crossings go straight through; rotate a flyover to choose
    which road goes over the other.
-4. Middle-click a tile, then choose **3D preview** to orbit and zoom around it.
-   Press **Tab** to drive. **Demo** restores the example.
+4. Press **Tab** to drive. **Demo** restores the example.
 
 Road brushes include asphalt, dirt and ice straights and turns, banks,
 S-bends, crossings, bridges, flyovers, crests, loops, jumps, rolls, half-pipes,

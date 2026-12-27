@@ -53,10 +53,21 @@ struct Tunnel {
     }
 };
 struct Course {
+    struct RoadBlock {
+        Frame frame;
+        vec3 half;
+    };
+    std::vector<RoadBlock> blocks, supports;
     std::vector<Frame> path;
     std::vector<int> ends;
     std::vector<vec2> spans;
     std::vector<std::pair<Frame, char>> props;
+    struct VergeObject {
+        vec3 position;
+        ivec2 cell;
+        float radius;
+    };
+    std::vector<VergeObject> vergeObjects;
     std::vector<Tunnel> tunnels;
     WaterField water;
     std::vector<vec3> reflectors;
@@ -65,7 +76,7 @@ struct Course {
     std::vector<float> heights;
     bool closed = false;
     float length() const { return spans.empty() ? 0 : spans.front().y; }
-    explicit Course(const Layout &layout) {
+    explicit Course(const Layout &layout, bool workshop = false) {
         Route route = layout.trace();
         closed = route.closed;
         std::mt19937 trees(305);
@@ -197,8 +208,7 @@ struct Course {
                     props.push_back({cone, 'Z'});
                 }
         }
-        if (path.empty())
-            return;
+        buildBlocks();
         water.join();
         for (auto &f : path)
             water.clearRoad(f.p);
@@ -228,10 +238,16 @@ struct Course {
                 if (abs(dot(delta, t.axis.r)) < 70 && abs(dot(delta, t.axis.f)) < 68)
                     blocked = true;
             }
-            if (!blocked && water.depth(roadside) < -2)
+            if (!blocked && water.depth(roadside) < -2) {
+                if (workshop) {
+                    ivec2 cell = round(vec2(prop.p.x, prop.p.z) / tileSize) + vec2(gridSize / 2);
+                    float radius = kind == 'G' ? 16 : kind == 'Y' ? 12 : 5;
+                    vergeObjects.push_back({roadside, cell, radius});
+                }
                 prop.p = roadside;
+            }
         }
-        vec3 lo = path.front().p, hi = lo;
+        vec3 lo = path.empty() ? vec3(0) : path.front().p, hi = lo;
         for (auto p : reflectors) {
             lo = min(lo, p);
             hi = max(hi, p);
@@ -243,6 +259,11 @@ struct Course {
         for (auto &[f, k] : props) {
             lo = min(lo, f.p);
             hi = max(hi, f.p);
+        }
+        // Keep the entire buildable grid clear of the surrounding mountain backdrop.
+        if (workshop) {
+            lo = Layout::center({0, 0}) - vec3(tileSize / 2);
+            hi = Layout::center({gridSize - 1, gridSize - 1}) + vec3(tileSize / 2);
         }
         center = (lo + hi) * .5f;
         center.y = 0;
@@ -266,6 +287,71 @@ struct Course {
                     hill = -2.6f * smoothstep(0.f, 32.f, depth);
                 heights.push_back(turf + hill + smoothstep(190.f, 550.f, d) * std::max(8.f, h));
             }
+    }
+    void buildBlocks() {
+        for (size_t i = 1; i < path.size(); ++i) {
+            const Frame &a = path[i - 1], &b = path[i];
+            if (b.separate || (b.kind == 'J' && b.phase > .375f && b.phase <= .625f))
+                continue;
+            Frame mid = sample((a.s + b.s) * .5f);
+            float halfLength = (b.s - a.s) * .5f;
+            auto block = [&](float x, float y, float width, float height) {
+                Frame axis = mid;
+                axis.p = mid.at(x, y);
+                blocks.push_back({axis, {width, height, halfLength}});
+            };
+            // Banked turns meet the grass on the inside; only the outer wall is a barrier.
+            if (b.kind != 'B' && (a.p.y > .05f || b.p.y > .05f))
+                block(0, -.24f, b.kind == 'Q' ? 7.5f : 6.f, .24f);
+            for (float d : {-1.f, 1.f}) {
+                if (b.kind == 'P')
+                    block(d * 7, 2, 2, 2);
+                if (b.kind == 'B' && mid.r.y * d > 0) {
+                    Frame wall = mid;
+                    wall.p = mid.at(6 * d, 0);
+                    wall.p.y *= .5f;
+                    wall.r = cross(wall.f, Y);
+                    blocks.push_back({wall, {.1f, wall.p.y, halfLength * 1.1f}});
+                }
+                if (a.p.y > 2 && a.up().y > .88f && int(a.s / 12) != int(b.s / 12) &&
+                    !(b.kind == 'U' && abs(b.phase - .5f) < .1f) && b.kind != 'Q') {
+                    Frame post;
+                    post.p = a.at(d * 4, -.4f);
+                    float height = post.p.y + 1.4f;
+                    post.p.y -= height * .5f;
+                    supports.push_back({post, {.395f, height * .5f, .575f}});
+                }
+            }
+        }
+        for (auto &t : tunnels)
+            for (float d : {-1.f, 1.f}) {
+                Frame wall = t.axis;
+                wall.p = t.axis.at(d * 9, 5, 0);
+                blocks.push_back({wall, {3, 5, 57}});
+            }
+    }
+    bool blocked(const Frame &car, vec3 before) const {
+        // Test the chassis above curb height against the local axes of each solid.
+        // A car already overlapping a solid on road exit must still be able to leave.
+        auto hit = [&](const RoadBlock &block) {
+            const auto &f = block.frame;
+            vec3 delta = car.p - f.p;
+            if (abs(delta.x) > block.half.z + 12 || abs(delta.z) > block.half.z + 12)
+                return false;
+            auto extent = [&](vec3 axis) {
+                return 1.95f * abs(dot(axis, car.f)) + abs(dot(axis, car.r)) + .4f * abs(axis.y);
+            };
+            vec3 reach = block.half + vec3(extent(f.r), extent(f.up()), extent(f.f));
+            auto clearance = [&](vec3 p) {
+                vec3 d = p + Y * .94f - f.p;
+                return std::max({abs(dot(d, f.r)) - reach.x, abs(dot(d, f.up())) - reach.y,
+                                 abs(dot(d, f.f)) - reach.z});
+            };
+            float gap = clearance(car.p);
+            return gap < 0 && gap < clearance(before);
+        };
+        return std::any_of(blocks.begin(), blocks.end(), hit) ||
+               std::any_of(supports.begin(), supports.end(), hit);
     }
     vec3 vertex(int i, int j) const {
         return center + vec3(i * spacing, heights[(i + 130) * 261 + j + 130], j * spacing);
@@ -348,6 +434,10 @@ struct Race {
     bool grass = false, jumping = false;
     int span = 0;
     float jumpY = 0, vertical = 0, travel = 0;
+    float covered = 0, furthest = 0, missedFinishUntil = 0;
+
+    float rejoinLimit(const Course &track) const { return covered + .15f * track.length(); }
+    bool missedRoute(const Course &track) const { return span == 0 && s > rejoinLimit(track); }
 
     Frame pose(const Course &track) const {
         if (state == State::Falling || state == State::Crashed || state == State::Splash || grass)
@@ -494,6 +584,13 @@ struct Race {
         body.p += motion * (v * dt);
         if (track.water.depth(body.p) > 0)
             return enterWater(track, motion);
+        if (track.blocked(body, before)) {
+            body.p = before;
+            if (v >= 20)
+                return crash(body, 1);
+            v = 0;
+            return;
+        }
         body.p.y = track.ground(body.p);
         if (body.p.y - before.y > v * dt * .55f || abs(body.p.x - track.center.x) > track.spacing * 129 ||
             abs(body.p.z - track.center.z) > track.spacing * 129) {
@@ -620,10 +717,23 @@ struct Race {
             (a.kind == 'O' && ((a.up().y < 0 && normalForce < 0) || (abs(a.f.y) > .8f && v < .5f))))
             return leaveRoad(track, a);
         float next = s + progress * dt;
+        float before = s;
         s = clamp(next, limits.x, limits.y);
-        if (span == 0 && next >= limits.y)
-            state = State::Finished;
-        else if (next < limits.x || next > limits.y)
+        // Only new, forward travel counts. Rejoining further ahead consumes the
+        // detour allowance; a larger skip must be recovered by returning to the route.
+        float start = std::max(before, furthest);
+        if (span == 0 && s > start && before <= rejoinLimit(track)) {
+            covered += s - start;
+            furthest = s;
+        }
+        if (span == 0 && next >= limits.y) {
+            if (!missedRoute(track)) {
+                state = State::Finished;
+                return;
+            }
+            missedFinishUntil = time + 4;
+        }
+        if (next < limits.x || next > limits.y)
             leaveRoad(track, a);
     }
 };

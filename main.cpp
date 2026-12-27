@@ -45,7 +45,48 @@ int test() {
     }
     if (race.state != State::Finished || race.time > 60)
         return 7;
+    Race shortcut;
+    shortcut.grass = true;
+    shortcut.body = c.sample(c.length() - 8);
+    shortcut.v = 20;
+    for (int i = 0; i < 80; ++i)
+        shortcut.step(c, 1.f / 120, 1, 0, 0);
+    if (shortcut.state != State::Driving || shortcut.missedFinishUntil <= shortcut.time || shortcut.covered > 10)
+        return 39;
+    Layout straightMap;
+    straightMap.put({8, 8}, {'A', 0});
+    straightMap.put({8, 7}, {'S', 0});
+    Course sprint(straightMap);
+    Race detour;
+    for (int i = 0; i < 360; ++i)
+        detour.step(sprint, 1.f / 120, 1, 0, 0);
+    Race repeat = detour;
+    repeat.s = 0;
+    for (int i = 0; i < 100; ++i)
+        repeat.step(sprint, 1.f / 120, 1, 0, 0);
+    if (repeat.covered != detour.covered)
+        return 43;
+    detour.grass = true;
+    detour.body = sprint.sample(detour.s + 25);
+    detour.body.p = detour.body.at(5.9f, turf);
+    for (int i = 0; i < 1200 && detour.state == State::Driving; ++i)
+        detour.step(sprint, 1.f / 120, 1, 0, 0);
+    if (detour.state != State::Finished || abs(sprint.length() - detour.covered - 25) > 1)
+        return 40;
     editor.map = {};
+    Course empty(editor.map, true);
+    if (empty.ground(Layout::center({15, 15})) != turf || world(empty).empty())
+        return 37;
+    for (float angle : {0.f, .82f, 3.14f}) {
+        editor.orbit = angle;
+        editor.tilt = angle == 0 ? 0.f : .75f;
+        auto camera = editor.view(1280, 720);
+        for (ivec2 cell : {ivec2(7, 6), ivec2(8, 8), ivec2(9, 7)}) {
+            auto mouse = camera.screen(Layout::center(cell) + vec3(60, 0, -60));
+            if (camera.pick(mouse) != cell)
+                return 38;
+        }
+    }
     editor.paint({4, 9}, false);
     editor.paint({4, 6}, false);
     editor.paint({7, 6}, false);
@@ -85,6 +126,30 @@ int test() {
     float s = 0, x = 0;
     if (!overpass.project(Layout::center({4, 4}), s, x, span) || span != 1)
         return 18;
+    auto approach = [](const Course &course, float side, float speed) {
+        Frame mid = course.sample((tileSize + course.length()) * .5f);
+        Race r;
+        r.grass = true;
+        r.v = speed;
+        r.body.p = mid.at(12 * side, 0);
+        r.body.p.y = turf;
+        r.body.f = normalize(glm::cross(Y, mid.f)) * side;
+        r.body.r = glm::cross(r.body.f, Y);
+        for (int i = 0; i < 120 && r.grass && r.v > 0 && r.state == State::Driving; ++i)
+            r.step(course, 1.f / 120, 1, 0, 0);
+        return r;
+    };
+    straightMap.put({8, 7}, {'B', 0});
+    Course bank(straightMap);
+    auto stopped = approach(bank, -1, 12);
+    if (!stopped.grass || stopped.v != 0 || stopped.state != State::Driving ||
+        approach(bank, -1, 40).state != State::Crashed || approach(bank, 1, 12).grass)
+        return 41;
+    straightMap.put({8, 7}, {'U', 0});
+    Course bridge(straightMap);
+    auto underneath = approach(bridge, 1, 40);
+    if (underneath.state != State::Driving || underneath.body.p.x > -6)
+        return 42;
     Race impact;
     impact.s = 300;
     impact.v = 38;
@@ -131,7 +196,7 @@ int test() {
     Course roll(terrain);
     for (float offset : {-2.f, 0.f, 2.f}) {
         Race pass;
-        pass.s = tileSize;
+        pass.s = pass.covered = pass.furthest = tileSize;
         pass.v = 25;
         pass.x = offset;
         Race missed = pass;
@@ -222,7 +287,7 @@ int test() {
                 return 34;
         }
     Race weave;
-    weave.s = tileSize * 3;
+    weave.s = weave.covered = weave.furthest = tileSize * 3;
     weave.v = 18;
     for (int i = 0; i < 1500 && weave.state == State::Driving; i++) {
         float phase = (weave.s - tileSize * 3) * piF / 27;
@@ -265,7 +330,11 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::PushFont(nullptr, 29);
     ui::Text("%02d:%05.2f", int(r.time) / 60, std::fmod(r.time, 60.f));
     ui::PopFont();
-    if (r.grass || r.span)
+    if (r.time < r.missedFinishUntil)
+        ui::TextColored({1, .64f, .22f, 1}, "FINISH NOT COUNTED   /   Route skipped");
+    else if (r.missedRoute(c))
+        ui::TextColored({1, .64f, .22f, 1}, "MISSED ROUTE   /   Return to %.0f m", r.furthest);
+    else if (r.grass || r.span)
         ui::TextColored(mint, "%s", r.grass ? "OFF ROAD" : "FREE DRIVE");
     else {
         ui::ProgressBar(r.s / c.length(), {231, 5}, "");
@@ -321,7 +390,7 @@ int main(int argc, char **argv) try {
     TireTrails trails;
     Meadow meadow;
     float best = 0;
-    bool edit = false, pause = false, hood = false;
+    bool edit = false, workshopScene = false, pause = false, hood = false;
     double prev = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -346,31 +415,35 @@ int main(int argc, char **argv) try {
                 edit = !edit;
             else
                 editor.message = "Place a start before driving";
-            editor.preview = false;
+            editor.previous = ivec2(-1);
             race = {};
             dust = {};
             trails = {};
             pause = false;
         }
         if (edit)
-            editor.menu(edit);
-        if ((!edit || editor.preview) && editor.map != active && editor.map.start() >= 0) {
+            editor.menu(edit, c);
+        if (editor.map != active || workshopScene != edit) {
+            if (editor.map != active)
+                best = 0;
             active = editor.map;
-            c = Course(active);
+            workshopScene = edit;
+            c = Course(active, edit);
             meadow = {};
             renderer.upload(world(c));
-            best = 0;
         }
         Builder dynamic;
         Mesh particles;
-        vec3 eye, target, up;
+        vec3 eye, target;
+        mat4 vp;
         if (edit) {
-            float radius = editor.zoom * tileSize;
-            float angle = editor.orbit;
-            target = Layout::center(editor.focus) - vec3(cos(angle), 0, -sin(angle)) * (radius * .28f);
-            eye = target + vec3(sin(angle) * .78f, .99f, cos(angle) * .78f) * radius;
-            up = Y;
+            auto size = ui::GetIO().DisplaySize;
+            auto camera = editor.view(size.x, size.y);
+            eye = camera.eye;
+            target = editor.focus;
+            vp = camera.vp;
         } else {
+            vec3 up;
             if (key(ImGuiKey_R)) {
                 race = {};
                 dust = {};
@@ -426,18 +499,17 @@ int main(int argc, char **argv) try {
             trails.draw(dynamic, eye);
             meadow.draw(dynamic, c, eye);
             hud(c, race, best, pause);
+            mat4 projection = perspective(radians(61.f), float(w) / h, .28f, 5400.f);
+            projection[1][1] *= -1;
+            vp = projection * lookAt(eye, target, up);
         }
-        mat4 projection = perspective(radians(edit ? 55.f : 61.f), float(w) / h, edit ? 1.f : .28f,
-                                      edit ? 16000.f : 5400.f);
-        projection[1][1] *= -1;
         ui::Render();
-        mat4 vp = projection * lookAt(eye, target, up);
         vec4 splash = race.state == State::Splash
                           ? vec4(race.impact.p.x, race.impact.p.z, race.elapsed, race.side)
                           : vec4(0);
         renderer.draw({vp, vec4(eye, edit ? -1 : 1), vec4(target, 0),
                        vec4(float(now), visibleReflection(c, vp) ? 1 : 0, 0, 0), splash},
-                      dynamic.mesh, !edit || editor.preview, particles);
+                      dynamic.mesh, true, particles);
     }
     return 0;
 } catch (const std::exception &e) {

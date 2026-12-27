@@ -75,11 +75,27 @@ S-bends, crossings, bridges, flyovers, crests, loops, jumps, rolls, half-pipes,
 tunnels and slaloms. Leave a run-up before jumps and loops. Add hills, water,
 forest, stands, garages and wind turbines on empty tiles.
 
+Switch from **Track** to **Terrain** to sculpt the ground independently of
+the road tiles. Each tile spans 8 x 8 terrain cells (17 metres each). Set a
+height from -16 to 64 metres and drag to paint. Radius 1 edits one point;
+larger brushes taper at the edges. Right-drag to restore level ground.
+Ordinary roads follow the terrain, including dirt and ice bends. Use a wide
+brush for gradual climbs. Stunts, tunnels, elevated decks and lakes keep
+their clearance without erasing saved heights. Undo and redo work across
+both layers.
+
+Use **Raised** for an elevated straight or **High turn** for a corner.
+The four deck levels are 6, 12, 18 and 24 metres. Adjacent pieces join at
+the lower level and ramp back to the ground at open ends. You can sculpt
+the ground beneath the deck. Raised pieces, bridges and the upper deck of
+flyovers have guardrails. At low speed you can scrape along a rail;
+hitting one at high speed ends the run.
+
 Choose **Hill** or **Tunnel** and set **Elevation** before painting. The four
 levels range from 12 to 48 metres. A tunnel painted onto a hill keeps the
 hill's height. Paint a hill over a tunnel to change its cover without removing
 the road. Paint adjacent water tiles to form a single lake.
 
 **Save** replaces `ridgeline.track` in the working directory. **Load** reads
-both versions of Ridgeline's grid format and can import older letter sequences that fit the
+all three versions of Ridgeline's grid format and can import older letter sequences that fit the
 grid without overlapping. Imported sections are resized to grid dimensions.

@@ -14,6 +14,9 @@ struct Workshop {
     glm::vec3 focus{-tileSize / 2, 0, -tileSize / 2};
     float orbit = 0, tilt = .38f, zoom = 7.5f;
     bool grid = true;
+    bool terrainLayer = false;
+    int height = 12, radius = 3;
+    glm::ivec2 lastNode{-1};
 
     struct View {
         glm::vec3 eye;
@@ -25,8 +28,16 @@ struct Workshop {
             glm::vec3 ray = glm::vec3(point) - eye * point.w;
             return eye - ray * (eye.y / ray.y);
         }
-        glm::ivec2 pick(ImVec2 mouse) const {
-            auto p = ground(mouse);
+        glm::vec3 surface(ImVec2 mouse, const Course &scene) const {
+            auto base = ground(mouse);
+            auto ray = (eye - base) / eye.y;
+            float y = std::min(eye.y, 115.f);
+            while (y > Terrain::bottom - 1 && y > scene.ground(base + ray * y))
+                y -= 1.f;
+            return base + ray * y;
+        }
+        glm::ivec2 pick(ImVec2 mouse, const Course &scene) const {
+            auto p = scene.sculpted ? surface(mouse, scene) : ground(mouse);
             return glm::ivec2(glm::floor(glm::vec2(p.x, p.z) / tileSize + .5f)) + gridSize / 2;
         }
         ImVec2 screen(glm::vec3 p) const {
@@ -58,6 +69,7 @@ struct Workshop {
         to.push_back(map);
         map = from.back();
         from.pop_back();
+        previous = lastNode = glm::ivec2(-1);
         message.clear();
     }
     void paint(glm::ivec2 p, bool erase) {
@@ -69,7 +81,7 @@ struct Workshop {
         }
         if (erase || brush.kind != '*') {
             Tile stamp = erase ? Tile{} : brush;
-            if (stamp.kind != 'T' && stamp.kind != 'E')
+            if (stamp.kind != 'T' && stamp.kind != 'E' && !raised(stamp.kind))
                 stamp.elevation = 2;
             if (Layout::inside(previous) && stamp.kind != 'A') {
                 auto delta = p - previous;
@@ -114,7 +126,74 @@ struct Workshop {
         {'O', "Loop"},      {'J', "Jump"},     {'Q', "Roll"},   {'P', "Pipe"},
         {'T', "Tunnel"},    {'V', "Flyover"},  {'Z', "Slalom"}, {'W', "Water"},
         {'F', "Forest"},    {'G', "Stands"},   {'Y', "Garage"}, {'M', "Turbine"},
-        {'d', "Dirt turn"}, {'i', "Ice turn"}, {'E', "Hill"}};
+        {'d', "Dirt turn"}, {'i', "Ice turn"}, {'E', "Hill"},
+        {'R', "Raised"},    {'r', "High turn"}};
+
+    void sculpt(glm::ivec2 node, bool erase) {
+        if (!Terrain::inside(node) || node == lastNode)
+            return;
+        if (!Terrain::inside(lastNode)) {
+            checkpoint();
+            lastNode = node;
+        }
+        int target = erase ? 0 : height;
+        glm::ivec2 delta = node - lastNode;
+        int count = std::max({1, abs(delta.x), abs(delta.y)});
+        for (int i = 1; i <= count; ++i) {
+            auto center = lastNode + glm::ivec2(glm::round(glm::vec2(delta) * (float(i) / count)));
+            for (int z = -radius; z <= radius; ++z)
+                for (int x = -radius; x <= radius; ++x) {
+                    auto p = center + glm::ivec2(x, z);
+                    float weight = 1 - glm::smoothstep(0.f, float(radius), glm::length(glm::vec2(x, z)));
+                    int original = undo.back().terrain.get(p);
+                    int value = int(std::round(glm::mix(float(original), float(target), weight)));
+                    if (abs(value - target) < abs(map.terrain.get(p) - target))
+                        map.terrain.set(p, value);
+                }
+        }
+        lastNode = node;
+    }
+
+    void terrainCanvas(const Course &scene, const View &camera, bool over) {
+        namespace ui = ImGui;
+        auto &io = ui::GetIO();
+        bool erase = ui::IsMouseDown(1);
+        bool painting = erase || ui::IsMouseDown(0);
+        if (!painting)
+            lastNode = glm::ivec2(-1);
+        if (!over)
+            return;
+        auto node = Terrain::node(camera.surface(io.MousePos, scene));
+        if (!Terrain::inside(node))
+            return;
+        if (painting && io.MouseClickedPos[erase ? 1 : 0].x >= sidebar &&
+            (!Terrain::inside(lastNode) || io.MouseDelta.x || io.MouseDelta.y))
+            sculpt(node, erase);
+        auto draw = ui::GetBackgroundDrawList();
+        draw->PushClipRect({sidebar, 0}, {camera.size.x, camera.size.y});
+        auto point = [&](glm::ivec2 p) {
+            auto v = Terrain::point(p);
+            v.y = scene.ground(v);
+            return camera.screen(v);
+        };
+        int extent = radius + 4;
+        for (int z = -extent; z <= extent; ++z)
+            for (int x = -extent; x <= extent; ++x) {
+                auto p = node + glm::ivec2(x, z);
+                if (!Terrain::inside(p))
+                    continue;
+                auto pos = point(p);
+                if (grid)
+                    for (int d : {1, 2})
+                        if (Terrain::inside(p + directions[d]))
+                            draw->AddLine(pos, point(p + directions[d]), IM_COL32(15, 37, 42, 100));
+                if (x * x + z * z < radius * radius)
+                    draw->AddCircleFilled(pos, p == node ? 5 : 2.5f,
+                                          erase ? IM_COL32(255, 112, 83, 255) : IM_COL32(80, 255, 204, 255));
+            }
+        draw->PopClipRect();
+        ui::SetTooltip("Terrain   /   %d m  ->  %d m", map.terrain.get(node), erase ? 0 : height);
+    }
 
     void canvas(float w, float h, const Course &scene) {
         namespace ui = ImGui;
@@ -133,13 +212,16 @@ struct Workshop {
             focus = glm::clamp(focus, Layout::center({0, 0}), Layout::center({gridSize - 1, gridSize - 1}));
         }
         auto camera = view(w, h);
-        auto cell = over && !moving ? camera.pick(mouse) : glm::ivec2(-1);
+        if (terrainLayer)
+            return terrainCanvas(scene, camera, over && !moving);
+        auto cell = over && !moving ? camera.pick(mouse, scene) : glm::ivec2(-1);
         bool erase = ui::IsMouseDown(1);
         bool remove = erase || brush.kind == '.';
         auto source = cell;
         // A garage or tree may be drawn on the verge of the neighboring road.
         if (remove && Layout::inside(cell) && !Layout::inside(previous)) {
-            auto hit = camera.ground(mouse);
+            auto hit = camera.surface(mouse, scene);
+            hit.y = 0;
             for (auto &object : scene.vergeObjects)
                 if (glm::distance(object.position, hit) < object.radius) {
                     source = object.cell;
@@ -156,12 +238,21 @@ struct Workshop {
         auto draw = ui::GetBackgroundDrawList();
         draw->PushClipRect({sidebar, 0}, {w, h});
         auto point = [&](glm::ivec2 tile, float x, float z) {
-            return camera.screen(Layout::center(tile) + glm::vec3(x, 0, z) * tileSize);
+            auto p = Layout::center(tile) + glm::vec3(x, 0, z) * tileSize;
+            if (scene.sculpted)
+                p.y = scene.ground(p);
+            return camera.screen(p);
         };
         auto outline = [&](glm::ivec2 tile, ImU32 color, float line, float inset) {
             float r = .5f - inset;
-            draw->AddQuad(point(tile, -r, -r), point(tile, r, -r), point(tile, r, r), point(tile, -r, r),
-                          color, line);
+            int steps = scene.sculpted ? Terrain::subdivisions : 1;
+            for (int side = 0; side < 4; ++side)
+                for (int i = 0; i < steps; ++i) {
+                    auto p = glm::vec2(directions[side]) * r +
+                             glm::vec2(directions[(side + 1) % 4]) * (r * (2.f * i / steps - 1));
+                    draw->PathLineTo(point(tile, p.x, p.y));
+                }
+            draw->PathStroke(color, ImDrawFlags_Closed, line);
         };
         if (grid) {
             for (int i = 0; i < gridSize * gridSize; ++i)
@@ -217,7 +308,42 @@ struct Workshop {
         ui::EndDisabled();
         ui::SameLine();
         bool fit = ui::Button("Fit map   /   F", {143, 32}) || ui::IsKeyPressed(ImGuiKey_F);
-        ui::SeparatorText("Brush");
+        if (ui::RadioButton("Track", !terrainLayer))
+            terrainLayer = false;
+        ui::SameLine();
+        if (ui::RadioButton("Terrain", terrainLayer))
+            terrainLayer = true;
+        ui::SameLine();
+        ui::Checkbox("Grid", &grid);
+        if (terrainLayer) {
+            ui::SeparatorText("Terrain   /   17 m spacing");
+            ui::SliderInt("Height", &height, Terrain::bottom, Terrain::top, "%d m",
+                          ImGuiSliderFlags_AlwaysClamp);
+            ui::SliderInt("Radius", &radius, 1, 8, "%d", ImGuiSliderFlags_AlwaysClamp);
+            ui::TextWrapped("Drag to set height. Right-drag restores level ground. Use radius 1 for a "
+                            "single point. Ordinary roads follow the terrain.");
+        } else {
+            brushes();
+        }
+        ui::SeparatorText("Layout");
+        layoutControls(fit);
+        if (fit) {
+            focus = {-tileSize / 2, 0, -tileSize / 2};
+            orbit = tilt = 0;
+            zoom = (gridSize + 1.f) * std::max(1.f, h / std::max(w - sidebar, 1.f));
+        }
+        ui::TextWrapped("Drag to paint. Right-drag erases.\nWheel zooms. Middle-drag pans.\nShift + middle-drag orbits.");
+        if (!route.connected)
+            ui::TextColored(accent, "Draw a road or place a start.");
+        if (!message.empty())
+            ui::TextColored(accent, "%s", message.c_str());
+        ui::End();
+        if (edit)
+            canvas(w, h, scene);
+    }
+    void brushes() {
+        namespace ui = ImGui;
+        const ImVec4 accent(.26f, .95f, .78f, 1);
         for (int i = 0; i < int(std::size(tools)); ++i) {
             auto [code, name] = tools[i];
             if (i % 3)
@@ -235,14 +361,15 @@ struct Workshop {
             brush.dir = (brush.dir + 1) % 4;
         ui::SameLine();
         ui::TextColored(accent, "%s", names[brush.dir]);
-        ui::SameLine();
-        ui::Checkbox("Grid", &grid);
-        if (brush.kind == 'E' || brush.kind == 'T') {
+        if (brush.kind == 'E' || brush.kind == 'T' || raised(brush.kind)) {
             ui::SetNextItemWidth(165);
             ui::SliderInt("Elevation", &brush.elevation, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp);
-            ui::TextColored(accent, "%d m   /   Hill over tunnel keeps road", int(brush.height()));
+            ui::TextColored(accent, "%d m   /   %s", int(brush.height()),
+                            raised(brush.kind) ? "Auto ramps + guardrails" : "Hill over tunnel keeps road");
         }
-        ui::SeparatorText("Layout");
+    }
+    void layoutControls(bool &fit) {
+        namespace ui = ImGui;
         if (ui::Button("Undo"))
             restore(undo, redo);
         ui::SameLine();
@@ -283,18 +410,5 @@ struct Workshop {
             } else
                 message = "Missing or incompatible map";
         }
-        if (fit) {
-            focus = {-tileSize / 2, 0, -tileSize / 2};
-            orbit = tilt = 0;
-            zoom = (gridSize + 1.f) * std::max(1.f, h / std::max(w - sidebar, 1.f));
-        }
-        ui::TextWrapped("Drag to paint. Right-drag erases.\nWheel zooms. Middle-drag pans.\nShift + middle-drag orbits.");
-        if (!route.connected)
-            ui::TextColored(accent, "Draw a road or place a start.");
-        if (!message.empty())
-            ui::TextColored(accent, "%s", message.c_str());
-        ui::End();
-        if (edit)
-            canvas(w, h, scene);
     }
 };

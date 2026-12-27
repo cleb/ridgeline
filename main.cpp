@@ -83,7 +83,7 @@ int test() {
         auto camera = editor.view(1280, 720);
         for (ivec2 cell : {ivec2(7, 6), ivec2(8, 8), ivec2(9, 7)}) {
             auto mouse = camera.screen(Layout::center(cell) + vec3(60, 0, -60));
-            if (camera.pick(mouse) != cell)
+            if (camera.pick(mouse, empty) != cell)
                 return 38;
         }
     }
@@ -190,6 +190,108 @@ int test() {
     }
     if (!loaded.decode(previous) || loaded.get({8, 7}).height() != 24)
         return 22;
+    std::string rg2 = terrain.encode().substr(0, 4 + terrain.tiles.size() * 3);
+    rg2[2] = '2';
+    if (!loaded.decode(rg2) || loaded != terrain)
+        return 44;
+    Workshop hills;
+    hills.map = {};
+    hills.map.put({8, 9}, {'A', 0});
+    hills.map.put({8, 8}, {'R', 0, 2});
+    hills.map.put({8, 7}, {'r', 0, 3});
+    hills.map.put({9, 7}, {'R', 1, 3});
+    hills.map.put({10, 7}, {'S', 1});
+    auto node = Terrain::node(Layout::center({7, 8}));
+    hills.height = 21;
+    hills.sculpt(node, false);
+    hills.sculpt(node + ivec2(0, 4), false);
+    if (hills.map.terrain.get(node + ivec2(0, 2)) != 21 || hills.map.get({8, 8}).kind != 'R')
+        return 45;
+    hills.restore(hills.undo, hills.redo);
+    if (hills.map.terrain.get(node) != 0)
+        return 46;
+    hills.restore(hills.redo, hills.undo);
+    hills.map.terrain.set(node + ivec2(-4, 0), -7);
+    hills.map.terrain.set(Terrain::node(Layout::center({8, 8})), 48);
+    hills.map.terrain.set(Terrain::node(Layout::center({8, 9})), 35);
+    auto underTurn = Terrain::node(Layout::center({8, 7}) + vec3(17, 0, 17));
+    hills.map.terrain.set(underTurn, -8);
+    if (!loaded.decode(hills.map.encode()) || loaded != hills.map)
+        return 47;
+    Course elevated(loaded);
+    if (abs(elevated.ground(Terrain::point(node)) - turf - 21) > .01f ||
+        abs(elevated.ground(Terrain::point(node + ivec2(-4, 0))) - turf + 7) > .01f ||
+        elevated.ground(Layout::center({8, 8})) > 8 ||
+        abs(elevated.ground(Layout::center({8, 9})) - turf - 35) > .01f ||
+        abs(elevated.ground(Terrain::point(underTurn)) - turf + 8) > .01f)
+        return 48;
+    if (elevated.path[elevated.ends[1]].p.y != 12 || elevated.path[elevated.ends[2]].p.y != 18 ||
+        elevated.path[elevated.ends[3]].p.y != 0)
+        return 49;
+    for (float speed : {12.f, 36.f}) {
+        Race rail;
+        rail.s = tileSize * 1.5f;
+        rail.v = speed;
+        rail.x = 4.7f;
+        rail.yaw = .5f;
+        for (int i = 0; i < 30; i++)
+            rail.step(elevated, 1.f / 120, 0, 0, 0);
+        if (speed < 20 ? rail.state != State::Driving || rail.grass || rail.x > 4.77f
+                       : rail.state != State::Crashed)
+            return 50;
+    }
+    Race high, noTurn;
+    for (int i = 0; i < 2400 && noTurn.state == State::Driving; ++i)
+        noTurn.step(elevated, 1.f / 120, 1, 0, 0);
+    if (noTurn.state != State::Crashed)
+        return 52;
+    for (int i = 0; i < 4000 && high.state == State::Driving; ++i) {
+        float desired = elevated.sample(high.s + high.v * .1f).heading - .05f * high.x;
+        high.step(elevated, 1.f / 120, high.v < 30, 0, clamp((desired - high.yaw) * 9, -1.f, 1.f));
+    }
+    if (high.state != State::Finished)
+        return 51;
+    Layout rolling;
+    rolling.put({8, 9}, {'A', 0});
+    rolling.put({8, 8}, {'D', 0});
+    rolling.put({8, 7}, {'d', 0});
+    rolling.put({9, 7}, {'I', 1});
+    auto crest = Terrain::node(Layout::center({8, 8}));
+    for (int i = -1; i <= 1; ++i)
+        for (int j = -4; j <= 4; ++j)
+            rolling.terrain.set(crest + ivec2(i, j), 20 - i * 3 - abs(j) * 4);
+    Course hillside(rolling);
+    auto peak = hillside.path[hillside.ends[0] + (hillside.ends[1] - hillside.ends[0]) / 2];
+    if (abs(peak.p.y - 20) > .01f || hillside.sample(peak.s - 10).f.y < .15f ||
+        hillside.sample(peak.s + 10).f.y > -.15f || !hillside.supports.empty())
+        return 53;
+    Race verge;
+    verge.s = peak.s;
+    verge.x = 5.99f;
+    verge.v = 12;
+    verge.yaw = piF / 2;
+    verge.step(hillside, 1.f / 120, 1, 0, 0);
+    if (!verge.grass || verge.state != State::Driving || verge.body.p.y < 18)
+        return 54;
+    verge.body = verge.body.turned(piF);
+    for (int i = 0; i < 10 && verge.grass; ++i)
+        verge.step(hillside, 1.f / 120, 1, 0, 0);
+    if (verge.grass || verge.state != State::Driving || abs(verge.s - peak.s) > .1f)
+        return 55;
+    {
+        auto mesh = world(hillside);
+        for (size_t i = 0; i < mesh.size(); i += 3) {
+            auto &a = mesh[i], &b = mesh[i + 1], &c = mesh[i + 2];
+            if (a.mat != 9 || a.color.z + b.color.z + c.color.z > 0)
+                continue;
+            vec3 p = (a.p + b.p + c.p) / 3.f;
+            if (abs(p.y - hillside.ground(p) + turf) > .01f)
+                return 56;
+        }
+    }
+    rolling.put({8, 8}, {'O', 0});
+    if (Course(rolling).ground(Layout::center({8, 8})) > 0)
+        return 57;
     terrain.put({8, 7}, {'Q', 0});
     terrain.put({9, 8}, {'W', 1});
     terrain.put({9, 7}, {'W', 3});

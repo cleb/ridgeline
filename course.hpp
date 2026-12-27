@@ -18,6 +18,10 @@ using std::exp;
 using std::sin;
 constexpr float piF = 3.14159265f;
 constexpr vec3 Y(0, 1, 0);
+// Layout::trace represents dirt/ice bends and the lower deck of a crossing as D/I/S.
+constexpr bool followsTerrain(char kind) {
+    return std::string_view("ASCDIKZ").find(kind) != std::string_view::npos;
+}
 struct Frame {
     vec3 p{}, f{0, 0, -1}, r{1, 0, 0};
     float s = 0, heading = 0;
@@ -74,11 +78,12 @@ struct Course {
     vec3 center{}, half{};
     float spacing = 0;
     std::vector<float> heights;
-    bool closed = false;
+    bool closed = false, sculpted = false;
     float length() const { return spans.empty() ? 0 : spans.front().y; }
     explicit Course(const Layout &layout, bool workshop = false) {
         Route route = layout.trace();
         closed = route.closed;
+        sculpted = layout.terrain != Terrain{};
         std::mt19937 trees(305);
         std::uniform_real_distribution<float> scatter(-58, 58);
         for (int i = 0; i < int(layout.tiles.size()); ++i) {
@@ -110,9 +115,18 @@ struct Course {
         }
         for (int leg = 0; leg < int(route.legs.size()); ++leg) {
             auto [cell, in, out, c] = route.legs[leg];
+            float deck = layout.get(cell).height();
+            auto joint = [&](int dir) {
+                Tile neighbor = layout.get(cell + directions[dir]);
+                return raised(c) && raised(neighbor.kind) && neighbor.exit(dir) >= 0
+                           ? std::min(deck, neighbor.height())
+                           : 0.f;
+            };
+            float entry = joint((in + 2) % 4), exit = joint(out);
             if (leg == 0 || leg >= route.connected) {
                 Frame start = Frame{}.turned(in * piF / 2);
                 start.p = Layout::center(cell) - start.f * (tileSize / 2);
+                start.p.y = entry;
                 start.kind = c;
                 start.separate = true;
                 if (!path.empty())
@@ -130,6 +144,8 @@ struct Course {
                 path.push_back(b);
             };
             int count = c == 'O' || c == 'Q' ? 192 : c == 'S' || c == 'D' || c == 'I' || c == 'A' ? 34 : 80;
+            if (sculpted && followsTerrain(c))
+                count = 80; // Include the terrain nodes along straight roads.
             if (c == 'O') {
                 for (int i = 1; i <= 10; i++)
                     append(Frame{a.at(0, 0, i * 4), a.f, a.r, 0, a.heading, c}, 0);
@@ -185,6 +201,14 @@ struct Course {
                     b.r = cross(b.f, Y);
                     b.p.y = 0;
                 }
+                if (raised(c)) {
+                    // Meet neighboring decks at a common, level seam in either travel direction.
+                    float q = 2 * std::min(t, 1 - t), edge = t < .5f ? entry : exit;
+                    float run = in == out ? tileSize : tileSize * piF / 4;
+                    float slope = (deck - edge) * 12 * q * (1 - q) / run;
+                    b.p.y = mix(edge, deck, smoothstep(0.f, 1.f, q));
+                    b.f = normalize(b.f + Y * (t < .5f ? slope : -slope));
+                }
                 append(b, t);
             }
             if (c == 'O') {
@@ -208,7 +232,6 @@ struct Course {
                     props.push_back({cone, 'Z'});
                 }
         }
-        buildBlocks();
         water.join();
         for (auto &f : path)
             water.clearRoad(f.p);
@@ -260,15 +283,36 @@ struct Course {
             lo = min(lo, f.p);
             hi = max(hi, f.p);
         }
-        // Keep the entire buildable grid clear of the surrounding mountain backdrop.
-        if (workshop) {
+        // Align authored terrain vertices in both the workshop and the race.
+        if (workshop || sculpted) {
             lo = Layout::center({0, 0}) - vec3(tileSize / 2);
             hi = Layout::center({gridSize - 1, gridSize - 1}) + vec3(tileSize / 2);
         }
         center = (lo + hi) * .5f;
         center.y = 0;
         half = (hi - lo) * .5f;
-        spacing = (std::max(half.x, half.z) + 1000) / 130;
+        spacing = workshop || sculpted ? Terrain::step : (std::max(half.x, half.z) + 1000) / 130;
+        Terrain graded = layout.terrain;
+        if (sculpted) {
+            // Grade whole terrain triangles beneath roads without changing the saved layer.
+            for (auto &f : path) {
+                if (followsTerrain(f.kind))
+                    continue;
+                ivec2 node = Terrain::node(f.p);
+                float clearance = guarded(f.kind) ? std::max(0.f, f.p.y - 4.f) : 0.f;
+                for (int x = -3; x <= 3; ++x)
+                    for (int z = -3; z <= 3; ++z) {
+                        ivec2 p = node + ivec2(x, z);
+                        vec3 delta = Terrain::point(p) - f.p;
+                        float fade = smoothstep(32.f, 58.f, glm::length(vec2(delta.x, delta.z)));
+                        float level = layout.terrain.get(p);
+                        float limit = level < 0 ? Terrain::bottom * smoothstep(0.f, 4.f, clearance) : clearance;
+                        int value = int(round(mix(limit, level, fade)));
+                        if (abs(value) < abs(graded.get(p)))
+                            graded.set(p, value);
+                    }
+            }
+        }
         heights.reserve(261 * 261);
         for (int i = -130; i <= 130; i++)
             for (int j = -130; j <= 130; j++) {
@@ -283,15 +327,53 @@ struct Course {
                 float hill =
                     tile.kind == 'E' ? tile.height() * (1 - smoothstep(0.f, 58.f, glm::length(offset))) : 0;
                 float depth = water.depth({world.x, 0, world.y});
+                if (sculpted && tile.kind != 'T')
+                    hill += graded.get(ivec2(i, j) + Terrain::size / 2) * smoothstep(0.f, 12.f, -depth);
                 if (depth > 0)
                     hill = -2.6f * smoothstep(0.f, 32.f, depth);
                 heights.push_back(turf + hill + smoothstep(190.f, 550.f, d) * std::max(8.f, h));
             }
+        if (sculpted) {
+            fitRoads();
+            for (auto &[prop, kind] : props)
+                if (kind == 'Z')
+                    alignToGround(prop);
+                else if (kind != 'E')
+                    prop.p.y = ground(prop.p) - turf;
+        }
+        buildBlocks();
+    }
+    float grade(vec3 p, vec3 direction) const {
+        return (ground(p + direction * 2.f) - ground(p - direction * 2.f)) * .25f;
+    }
+    void alignToGround(Frame &frame) const {
+        frame.p.y = ground(frame.p) - turf;
+        frame.f = normalize(vec3(frame.f.x, 0, frame.f.z));
+        frame.r = cross(frame.f, Y);
+        frame.f = normalize(frame.f + Y * grade(frame.p, frame.f));
+        frame.r += Y * grade(frame.p, frame.r);
+        frame.r = normalize(frame.r - frame.f * dot(frame.r, frame.f));
+    }
+    void fitRoads() {
+        // Build the planar route first so pitch never changes the next tile's position or steering.
+        int span = -1;
+        for (size_t i = 0; i < path.size(); ++i) {
+            auto &f = path[i];
+            if (followsTerrain(f.kind)) {
+                f.p.y = ground(f.p) - turf;
+                f.f = normalize(f.f + Y * grade(f.p, f.f));
+            }
+            if (i)
+                f.s = path[i - 1].s + (f.separate ? 1.f : distance(f.p, path[i - 1].p));
+            if (f.separate)
+                spans[++span].x = f.s;
+            spans[span].y = f.s;
+        }
     }
     void buildBlocks() {
         for (size_t i = 1; i < path.size(); ++i) {
             const Frame &a = path[i - 1], &b = path[i];
-            if (b.separate || (b.kind == 'J' && b.phase > .375f && b.phase <= .625f))
+            if (b.separate || followsTerrain(b.kind) || (b.kind == 'J' && b.phase > .375f && b.phase <= .625f))
                 continue;
             Frame mid = sample((a.s + b.s) * .5f);
             float halfLength = (b.s - a.s) * .5f;
@@ -304,6 +386,8 @@ struct Course {
             if (b.kind != 'B' && (a.p.y > .05f || b.p.y > .05f))
                 block(0, -.24f, b.kind == 'Q' ? 7.5f : 6.f, .24f);
             for (float d : {-1.f, 1.f}) {
+                if (guarded(b.kind))
+                    block(d * 5.88f, .55f, .12f, .55f);
                 if (b.kind == 'P')
                     block(d * 7, 2, 2, 2);
                 if (b.kind == 'B' && mid.r.y * d > 0) {
@@ -317,7 +401,7 @@ struct Course {
                     !(b.kind == 'U' && abs(b.phase - .5f) < .1f) && b.kind != 'Q') {
                     Frame post;
                     post.p = a.at(d * 4, -.4f);
-                    float height = post.p.y + 1.4f;
+                    float height = post.p.y + 1.4f - std::min(0.f, ground(post.p) - turf);
                     post.p.y -= height * .5f;
                     supports.push_back({post, {.395f, height * .5f, .575f}});
                 }
@@ -399,18 +483,22 @@ struct Course {
                 ++section;
                 continue;
             }
-            if (a.up().y < .8f || std::min(a.p.y, b.p.y) > 2.2f)
+            bool surface = sculpted && followsTerrain(b.kind);
+            if (!surface && (a.up().y < .8f || std::min(a.p.y, b.p.y) > 2.2f))
                 continue;
             vec3 delta = p - a.p;
             if (abs(delta.x) > 12 || abs(delta.z) > 12)
                 continue;
-            float along = dot(delta, a.f);
+            vec3 forward = surface ? normalize(vec3(a.f.x, 0, a.f.z)) : a.f;
+            float along = dot(delta, forward);
+            if (surface)
+                along *= (b.s - a.s) / dot(b.p - a.p, forward);
             if (along < -.1f || along > b.s - a.s + .1f)
                 continue;
             float at = clamp(a.s + along, a.s, b.s);
             Frame f = sample(at);
             float lateral = dot(p - f.p, f.r);
-            float height = dot(p - f.p, f.up());
+            float height = surface ? p.y - ground(p) : dot(p - f.p, f.up());
             if (abs(height) > .55f || abs(lateral) >= best)
                 continue;
             best = abs(lateral);
@@ -444,6 +532,8 @@ struct Race {
             return body;
         Frame road = track.sample(s);
         road.p += road.r * x;
+        if (track.sculpted && followsTerrain(road.kind))
+            track.alignToGround(road);
         if (jumping) {
             road.p.y = jumpY;
             road.f = normalize(cross(Y, road.r) * v + Y * vertical);
@@ -538,7 +628,7 @@ struct Race {
 
         // Intersect the lower road deck before the valley floor, including the loop's exit ramp.
         Frame ground;
-        ground.p = {center.x, turf, center.z};
+        ground.p = {center.x, track.ground(center), center.z};
         for (size_t i = 1; i < track.path.size(); ++i) {
             Frame a = track.path[i - 1];
             if (track.path[i].separate || (a.kind == 'J' && a.phase >= .375f && a.phase < .625f) ||
@@ -563,14 +653,14 @@ struct Race {
 
     void leaveRoad(const Course &track, const Frame &a) {
         body = pose(track);
-        if (body.p.y > .65f || a.up().y < .78f || jumping) {
+        if ((!followsTerrain(a.kind) && (body.p.y > .65f || a.up().y < .78f)) || jumping) {
             velocity = body.turned(-slip).f * v + a.up() * 1.8f;
             cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
             state = State::Falling;
             return;
         }
         grass = true;
-        body.p.y = turf;
+        body.p.y = track.ground(body.p);
         body.f = normalize(vec3(body.f.x, 0, body.f.z));
         body.r = cross(body.f, Y);
     }
@@ -681,7 +771,8 @@ struct Race {
             }
         }
         bool inTunnel = a.kind == 'T' && abs(a.phase - .5f) * tileSize < Tunnel::length + 1;
-        bool wallHit = (inTunnel || a.kind == 'P') && abs(x) > 4.94f;
+        float wallLimit = guarded(a.kind) ? 4.76f : 4.94f;
+        bool wallHit = (inTunnel || a.kind == 'P' || guarded(a.kind)) && abs(x) > wallLimit;
         if (a.kind == 'Z')
             for (auto &[obstacle, kind] : track.props) {
                 if (kind != 'Z')
@@ -708,7 +799,7 @@ struct Race {
             }
             v = std::min(v, 4.f);
             if (a.kind != 'Z')
-                x = wall * 4.94f;
+                x = wall * wallLimit;
         }
         if (abs(x) > (a.kind == 'Q' ? 7.5f : 6.f))
             return leaveRoad(track, a);

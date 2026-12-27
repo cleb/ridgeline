@@ -8,17 +8,19 @@
 constexpr int gridSize = 16;
 constexpr float tileSize = 136;
 constexpr float turf = -.085f;
-constexpr std::string_view roads = "ASCBXOHKTDIPJZUVQdi";
+constexpr std::string_view roads = "ASCBXOHKTDIPJZUVQdiRr";
+constexpr bool raised(char kind) { return kind == 'R' || kind == 'r'; }
+constexpr bool guarded(char kind) { return raised(kind) || kind == 'U'; }
 constexpr std::string_view scenery = "FWGYME";
 const glm::ivec2 directions[] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
 struct Tile {
     char kind = '.';
     int dir = 0;
     int elevation = 2;
-    float height() const { return 12.f * elevation; }
+    float height() const { return (raised(kind) ? 6.f : 12.f) * elevation; }
     bool operator==(const Tile &) const = default;
     bool road() const { return roads.find(kind) != roads.npos; }
-    bool corner() const { return kind == 'C' || kind == 'B' || kind == 'd' || kind == 'i'; }
+    bool corner() const { return kind == 'C' || kind == 'B' || kind == 'd' || kind == 'i' || kind == 'r'; }
     bool crossing() const { return kind == 'X' || kind == 'V'; }
     int exit(int incoming) const {
         if (!road())
@@ -45,8 +47,26 @@ struct Route {
     int connected = 0;
     bool closed = false;
 };
+struct Terrain {
+    static constexpr int subdivisions = 8, size = gridSize * subdivisions + 1;
+    static constexpr float step = tileSize / subdivisions, origin = -(gridSize + 1) * tileSize / 2;
+    static constexpr int bottom = -16, top = 64;
+    std::array<signed char, size * size> levels{};
+    bool operator==(const Terrain &) const = default;
+    static bool inside(glm::ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < size && p.y < size; }
+    static glm::ivec2 node(glm::vec3 p) {
+        return glm::ivec2(glm::round((glm::vec2(p.x, p.z) - origin) / step));
+    }
+    static glm::vec3 point(glm::ivec2 p) { return {origin + p.x * step, 0, origin + p.y * step}; }
+    int get(glm::ivec2 p) const { return inside(p) ? levels[p.y * size + p.x] : 0; }
+    void set(glm::ivec2 p, int value) {
+        if (inside(p))
+            levels[p.y * size + p.x] = glm::clamp(value, bottom, top);
+    }
+};
 struct Layout {
     std::array<Tile, gridSize * gridSize> tiles{};
+    Terrain terrain;
     bool operator==(const Layout &) const = default;
     static bool inside(glm::ivec2 p) { return p.x >= 0 && p.y >= 0 && p.x < gridSize && p.y < gridSize; }
     static int index(glm::ivec2 p) { return p.y * gridSize + p.x; }
@@ -125,20 +145,31 @@ struct Layout {
         return result;
     }
     std::string encode() const {
-        std::string code = "RG2:";
+        std::string code = "RG3:";
         for (auto t : tiles) {
             code += t.kind;
             code += char('0' + t.dir);
             code += char('0' + t.elevation);
         }
+        for (int height : terrain.levels)
+            code += char('!' + height - Terrain::bottom);
         return code;
     }
     bool decode(std::string_view code) {
         Layout next;
-        if (code.starts_with("RG1:") || code.starts_with("RG2:")) {
-            int stride = code[2] == '2' ? 3 : 2;
-            if (code.size() != 4 + tiles.size() * stride)
+        bool sculpted = code.starts_with("RG3:");
+        if (code.starts_with("RG1:") || code.starts_with("RG2:") || sculpted) {
+            int stride = code[2] == '1' ? 2 : 3;
+            size_t end = 4 + tiles.size() * stride;
+            if (code.size() != end + (sculpted ? terrain.levels.size() : 0))
                 return false;
+            if (sculpted)
+                for (auto &level : next.terrain.levels) {
+                    int height = code[end++] - '!' + Terrain::bottom;
+                    if (height < Terrain::bottom || height > Terrain::top)
+                        return false;
+                    level = height;
+                }
             for (int i = 0; i < int(tiles.size()); ++i) {
                 int pos = 4 + stride * i;
                 Tile t{code[pos], code[pos + 1] - '0', stride == 3 ? code[pos + 2] - '0' : 2};

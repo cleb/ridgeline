@@ -15,6 +15,40 @@ struct Builder {
         tri(a, b, c, color, mat);
         tri(a, c, d, color, mat);
     }
+    // Split along the terrain grid and its diagonals before lifting each face.
+    // A wide road triangle could otherwise cut through a ridge between its vertices.
+    void drape(const Course &track, Vertex a, Vertex b, Vertex c) {
+        for (vec3 axis : {vec3(1, 0, 0), vec3(0, 0, 1), vec3(1, 0, -1)}) {
+            float x = dot(a.p, axis), y = dot(b.p, axis), z = dot(c.p, axis);
+            float cut = (floor((std::min({x, y, z}) + .001f) / Terrain::step) + 1) * Terrain::step;
+            if (cut >= std::max({x, y, z}) - .001f)
+                continue;
+            // Rotate the lone vertex on one side of the cut to the front.
+            if ((x < cut) == (y < cut)) {
+                std::swap(a, c);
+                std::swap(b, c);
+            } else if ((x < cut) == (z < cut)) {
+                std::swap(a, b);
+                std::swap(b, c);
+            }
+            auto split = [&](Vertex v) {
+                float t = (cut - dot(a.p, axis)) / dot(v.p - a.p, axis);
+                return Vertex{mix(a.p, v.p, t), a.n, mix(a.color, v.color, t), a.mat};
+            };
+            auto d = split(b), e = split(c);
+            drape(track, a, d, e);
+            drape(track, d, b, c);
+            drape(track, d, c, e);
+            return;
+        }
+        for (auto v : {&a, &b, &c})
+            v->p.y += track.ground(v->p) - turf;
+        vec3 n = cross(b.p - a.p, c.p - a.p);
+        if (dot(n, n) < 1e-14f)
+            return;
+        a.n = b.n = c.n = normalize(n) * (dot(n, a.n) < 0 ? -1.f : 1.f);
+        mesh.insert(mesh.end(), {a, b, c});
+    }
     void box(Frame a, vec3 pos, vec3 size, vec3 color, float mat = 0) {
         vec3 v[8];
         for (int i = 0; i < 8; i++) {
@@ -71,6 +105,8 @@ struct TireTrails {
                 touching[i] = false;
                 continue;
             }
+            if (course.sculpted)
+                wheel.y = course.ground(wheel) - turf + .014f;
             Mark current{wheel, car.r, race.travel};
             if (touching[i]) {
                 float spacing = distance(previous[i].center, wheel);
@@ -412,10 +448,7 @@ Mesh world(const Course &track) {
             b.box(a, {0, 1.41, 0}, {8.5, .11, 1.26}, black);
         }
     }
-    for (size_t i = 1; i < track.path.size(); i++) {
-        const Frame &a = track.path[i - 1], &c = track.path[i];
-        if (c.separate || (c.kind == 'J' && c.phase > .375f && c.phase <= .625f))
-            continue;
+    auto deck = [](Builder &b, const Frame &a, const Frame &c) {
         auto strip = [&](float x, float y, float X, float Z, vec3 color, float mat = 0) {
             b.quad(a.at(x, y), a.at(X, Z), c.at(X, Z), c.at(x, y), color, mat);
         };
@@ -470,6 +503,17 @@ Mesh world(const Course &track) {
                    c.at(d * (width - .68f), .035), int(a.s / 3) % 2 ? white : red);
             b.quad(a.at(d * prevWidth, .06), a.at(d * prevWidth, -.48), c.at(d * width, -.48),
                    c.at(d * width, .06), metal);
+            if (guarded(c.kind)) {
+                float inner = d * 5.76f, outer = d * 6;
+                strip(inner, .48f, inner, .91f, metal, 4);
+                strip(outer, .48f, outer, .91f, metal, 4);
+                strip(inner, .91f, outer, .91f, white);
+                strip(inner, .74f, d * 5.73f, .78f, white);
+                if (int(a.s / 5) != int(c.s / 5)) {
+                    b.box(a, {d * 5.88f, .52f, 0}, {.17f, 1.04f, .18f}, metal);
+                    b.box(a, {d * 5.88f, 1.02f, 0}, {.2f, .13f, .2f}, {1, .32, .04}, 5);
+                }
+            }
             if (c.kind == 'Q') {
                 strip(.15f * d, .03, .25f * d, .03, {.06, .85, .65}, 5);
                 if (int(a.s / 8) != int(c.s / 8))
@@ -490,12 +534,33 @@ Mesh world(const Course &track) {
                 b.quad(low, high, nextFoot, foot, {.24, .24, .22}, 10);
             }
         }
+    };
+    Builder flat;
+    for (size_t i = 1; i < track.path.size(); i++) {
+        Frame a = track.path[i - 1], c = track.path[i];
+        if (c.separate || (c.kind == 'J' && c.phase > .375f && c.phase <= .625f))
+            continue;
+        if (!track.sculpted || !followsTerrain(c.kind)) {
+            deck(b, a, c);
+            continue;
+        }
+        for (auto f : {&a, &c}) {
+            f->p.y = f->f.y = 0;
+            f->f = normalize(f->f);
+            f->r = cross(f->f, Y);
+        }
+        flat.mesh.clear();
+        deck(flat, a, c);
+        for (size_t j = 0; j < flat.mesh.size(); j += 3)
+            b.drape(track, flat.mesh[j], flat.mesh[j + 1], flat.mesh[j + 2]);
     }
     for (auto &post : track.supports)
         b.box(post.frame, vec3(0), post.half * 2.f, metal);
     int gates = track.path.empty() || track.path.front().kind != 'A' ? 0 : track.closed ? 1 : 2;
     for (int i = 0; i < gates; i++) {
         Frame a = i ? track.sample(track.length()) : track.path.front();
+        if (track.sculpted && followsTerrain(a.kind))
+            track.alignToGround(a);
         for (float d : {-1.f, 1.f}) {
             b.box(a, {d * 6.5f, 3, 0}, {.55, 8, .65}, black);
             b.box(a, {d * 6.19f, 3, 0}, {.09, 5, .33}, red, 5);

@@ -27,7 +27,13 @@ struct Frame {
     float s = 0, heading = 0;
     char kind = 'S';
     float phase = 0;
-    bool separate = false;
+    bool separate = false, seam = false;
+    // A frame describes the strip ending at it, including empty space beyond a jump lip.
+    bool gap() const {
+        return (kind == 'J' && phase > .8f) || (kind == 'j' && phase <= .2f) ||
+               (kind == 'g' && phase > .375f && phase <= .625f);
+    }
+    bool hasDeck() const { return !separate && !seam && !gap(); }
     vec3 up() const { return cross(r, f); }
     vec3 at(float x, float y, float z = 0) const { return p + r * x + up() * y + f * z; }
     Frame turned(float angle) const {
@@ -115,14 +121,18 @@ struct Course {
         }
         for (int leg = 0; leg < int(route.legs.size()); ++leg) {
             auto [cell, in, out, c] = route.legs[leg];
-            float deck = layout.get(cell).height();
+            Tile tile = layout.get(cell);
+            float deck = tile.height();
+            bool uphill = tile.dir == in;
             auto joint = [&](int dir) {
                 Tile neighbor = layout.get(cell + directions[dir]);
-                return raised(c) && raised(neighbor.kind) && neighbor.exit(dir) >= 0
+                return legacyDeck(c) && legacyDeck(neighbor.kind) && neighbor.exit(dir) >= 0
                            ? std::min(deck, neighbor.height())
                            : 0.f;
             };
             float entry = joint((in + 2) % 4), exit = joint(out);
+            if (c == 'R' || c == 'r' || c == 'j' || (c == 'L' && !uphill))
+                entry = deck;
             if (leg == 0 || leg >= route.connected) {
                 Frame start = Frame{}.turned(in * piF / 2);
                 start.p = Layout::center(cell) - start.f * (tileSize / 2);
@@ -133,9 +143,18 @@ struct Course {
                     start.s = path.back().s + 1;
                 path.push_back(start);
                 spans.push_back({start.s, start.s});
+            } else if (abs(path.back().p.y - entry) > .01f) {
+                // Don't stretch the last road triangle into a ramp at a vertical step.
+                Frame start = path.back();
+                start.kind = c;
+                start.phase = 0;
+                start.p.y = entry;
+                start.s += .01f;
+                start.seam = true;
+                path.push_back(start);
             }
             Frame a = path.back();
-            a.separate = false;
+            a.separate = a.seam = false;
             a.kind = c;
             a.phase = 0;
             auto append = [&](Frame b, float phase) {
@@ -155,8 +174,8 @@ struct Course {
                 float t = float(i) / count, u = 2 * piF * t;
                 Frame b = a;
                 b.p = a.at(0, 0, tileSize * t);
-                if (c == 'H' || c == 'U' || c == 'J') {
-                    float height = c == 'H' ? 8 : c == 'J' ? 3 : 5;
+                if (c == 'H' || c == 'U' || c == 'g') {
+                    float height = c == 'H' ? 8 : c == 'g' ? 3 : 5;
                     b.p = a.at(0, height * (1 - cos(u)), tileSize * t);
                     b.f = normalize(a.f * tileSize + Y * (2 * height * piF * sin(u)));
                 }
@@ -201,7 +220,19 @@ struct Course {
                     b.r = cross(b.f, Y);
                     b.p.y = 0;
                 }
-                if (raised(c)) {
+                if (c == 'R' || c == 'r') {
+                    b.p.y = deck;
+                } else if (c == 'L') {
+                    float q = clamp(((uphill ? t : 1 - t) - .4f) / .6f, 0.f, 1.f);
+                    b.p.y = deck * smoothstep(0.f, 1.f, q);
+                    float slope = deck * 6 * q * (1 - q) / (.6f * tileSize);
+                    b.f = normalize(a.f + Y * (uphill ? slope : -slope));
+                } else if (jumpRamp(c)) {
+                    float q = std::min(1.f, (c == 'J' ? t : 1 - t) / .8f);
+                    b.p.y = deck * q * q;
+                    if (i != count)
+                        b.f = normalize(a.f + Y * ((c == 'J' ? 2 : -2) * deck * q / (.8f * tileSize)));
+                } else if (legacyDeck(c)) {
                     // Meet neighboring decks at a common, level seam in either travel direction.
                     float q = 2 * std::min(t, 1 - t), edge = t < .5f ? entry : exit;
                     float run = in == out ? tileSize : tileSize * piF / 4;
@@ -364,7 +395,7 @@ struct Course {
                 f.f = normalize(f.f + Y * grade(f.p, f.f));
             }
             if (i)
-                f.s = path[i - 1].s + (f.separate ? 1.f : distance(f.p, path[i - 1].p));
+                f.s = path[i - 1].s + (f.separate ? 1.f : f.seam ? .01f : distance(f.p, path[i - 1].p));
             if (f.separate)
                 spans[++span].x = f.s;
             spans[span].y = f.s;
@@ -373,7 +404,7 @@ struct Course {
     void buildBlocks() {
         for (size_t i = 1; i < path.size(); ++i) {
             const Frame &a = path[i - 1], &b = path[i];
-            if (b.separate || followsTerrain(b.kind) || (b.kind == 'J' && b.phase > .375f && b.phase <= .625f))
+            if (!b.hasDeck() || followsTerrain(b.kind))
                 continue;
             Frame mid = sample((a.s + b.s) * .5f);
             float halfLength = (b.s - a.s) * .5f;
@@ -463,7 +494,7 @@ struct Course {
         if (it == path.end())
             return path.back();
         const Frame &a = it[-1], &b = *it;
-        if (b.separate)
+        if (b.separate || b.seam)
             return b;
         float t = (s - a.s) / (b.s - a.s);
         Frame out{mix(a.p, b.p, t), normalize(mix(a.f, b.f, t)), mix(a.r, b.r, t), s};
@@ -483,6 +514,8 @@ struct Course {
                 ++section;
                 continue;
             }
+            if (!b.hasDeck())
+                continue;
             bool surface = sculpted && followsTerrain(b.kind);
             if (!surface && (a.up().y < .8f || std::min(a.p.y, b.p.y) > 2.2f))
                 continue;
@@ -521,24 +554,131 @@ struct Race {
     float elapsed = 0, side = 0, slip = 0;
     bool grass = false, jumping = false;
     int span = 0;
-    float jumpY = 0, vertical = 0, travel = 0;
+    float travel = 0, launchTravel = 0;
     float covered = 0, furthest = 0, missedFinishUntil = 0;
 
     float rejoinLimit(const Course &track) const { return covered + .15f * track.length(); }
     bool missedRoute(const Course &track) const { return span == 0 && s > rejoinLimit(track); }
 
     Frame pose(const Course &track) const {
-        if (state == State::Falling || state == State::Crashed || state == State::Splash || grass)
+        if (state == State::Falling || state == State::Crashed || state == State::Splash || grass || jumping)
             return body;
         Frame road = track.sample(s);
         road.p += road.r * x;
         if (track.sculpted && followsTerrain(road.kind))
             track.alignToGround(road);
-        if (jumping) {
-            road.p.y = jumpY;
-            road.f = normalize(cross(Y, road.r) * v + Y * vertical);
-        }
         return road.turned(yaw - road.heading);
+    }
+
+    void credit(const Course &track, float before) {
+        // Only new, forward travel counts. Rejoining further ahead consumes the detour allowance.
+        float start = std::max(before, furthest);
+        if (span == 0 && s > start && before <= rejoinLimit(track)) {
+            covered += s - start;
+            furthest = s;
+        }
+    }
+
+    void launch(Frame car, vec3 direction) {
+        body = car;
+        velocity = direction * v;
+        launchTravel = travel;
+        jumping = true;
+    }
+
+    bool terrainContact(const Course &track, Frame car, vec3 next, float dt) {
+        // The ground can push the tires up, but cannot pull them down. Compare the
+        // incoming and outgoing grades along the actual tire path, not the centerline.
+        vec3 delta = next - car.p;
+        float run = length(vec2(delta.x, delta.z));
+        if (run < .001f || v < .1f)
+            return true;
+        constexpr float wheelbase = 2.6f;
+        vec3 forward = vec3(delta.x, 0, delta.z) / run;
+        float rise = track.ground(car.p) - track.ground(car.p - forward * wheelbase);
+        // Gravity has one wheelbase of travel to settle the chassis over a grade break.
+        if (rise * run / wheelbase - delta.y <= 9.81f * dt * wheelbase / v + .0001f)
+            return true;
+        launch(car, normalize(forward * wheelbase + Y * rise));
+        return false;
+    }
+
+    void fly(const Course &track, float dt) {
+        // Integrate in world space. The road below cannot turn or accelerate the car.
+        body.p += velocity * dt - Y * (4.905f * dt * dt);
+        velocity.y -= 9.81f * dt;
+        v = length(velocity);
+        float horizontal = length(vec2(velocity.x, velocity.z));
+        // Let the chassis pitch gradually instead of snapping to the velocity vector.
+        vec3 forward = normalize(vec3(body.f.x, 0, body.f.z));
+        vec3 tangent = normalize(forward * horizontal + Y * velocity.y);
+        body.f = normalize(mix(body.f, tangent, 1 - exp(-3.f * dt)));
+        body.r = normalize(body.r - body.f * dot(body.r, body.f));
+
+        int section = 0;
+        for (size_t i = 1; i < track.path.size(); ++i) {
+            const Frame &a = track.path[i - 1], &b = track.path[i];
+            if (b.separate)
+                ++section;
+            if (!b.hasDeck() || a.up().y < .4f)
+                continue;
+            vec3 delta = body.p - a.p;
+            if (abs(delta.x) > 12 || abs(delta.z) > 12)
+                continue;
+            vec2 run(b.p.x - a.p.x, b.p.z - a.p.z);
+            float t = dot(vec2(delta.x, delta.z), run) / std::max(.0001f, dot(run, run));
+            if (t < 0 || t > 1)
+                continue;
+            Frame road = track.sample(mix(a.s, b.s, t));
+            float offset = dot(body.p - road.p, road.r);
+            if (abs(offset) > 6)
+                continue;
+            road.p += road.r * offset;
+            if (track.sculpted && followsTerrain(road.kind))
+                track.alignToGround(road);
+            float gap = body.p.y - road.p.y;
+            bool rail = guarded(b.kind) && abs(offset) > 4.76f;
+            if (gap > (rail ? 1.1f : 0.f))
+                continue;
+            bool edge = a.seam || a.gap() || a.separate;
+            if (gap < -.7f && !edge)
+                continue;
+            float impactSpeed = -dot(velocity, road.up());
+            if (rail || impactSpeed > 24 || (edge && gap < -.7f)) {
+                jumping = false;
+                return crash(body, offset < 0 ? -1 : 1);
+            }
+            if (impactSpeed < 0 && !edge)
+                continue;
+            jumping = false;
+            float from = s;
+            int oldSpan = span;
+            span = section;
+            s = road.s;
+            x = offset;
+            if (!grass && span == oldSpan && s - from < (travel - launchTravel) * 1.25f + 2)
+                credit(track, from);
+            grass = false;
+            yaw = road.heading + std::atan2(dot(body.f, road.r), dot(body.f, road.f));
+            slip = std::remainder(yaw - road.heading - std::atan2(dot(velocity, road.r), dot(velocity, road.f)),
+                                  2 * piF);
+            v = length(velocity + road.up() * impactSpeed);
+            return;
+        }
+        float ground = track.ground(body.p);
+        if (track.water.depth(body.p) > 0 && body.p.y <= 0) {
+            jumping = false;
+            return enterWater(track, velocity);
+        }
+        if (body.p.y > ground)
+            return;
+        jumping = false;
+        body.p.y = ground;
+        body.f = cross(Y, body.r);
+        if (velocity.y < -15)
+            return crash(body, 1);
+        grass = true;
+        v = horizontal;
     }
 
     // Tire force can turn the velocity vector only so far in one time step.
@@ -631,7 +771,7 @@ struct Race {
         ground.p = {center.x, track.ground(center), center.z};
         for (size_t i = 1; i < track.path.size(); ++i) {
             Frame a = track.path[i - 1];
-            if (track.path[i].separate || (a.kind == 'J' && a.phase >= .375f && a.phase < .625f) ||
+            if (!track.path[i].hasDeck() ||
                 a.up().y < .15f || dot(velocity, a.up()) >= 0)
                 continue;
             vec3 delta = center - a.p;
@@ -653,7 +793,10 @@ struct Race {
 
     void leaveRoad(const Course &track, const Frame &a) {
         body = pose(track);
-        if ((!followsTerrain(a.kind) && (body.p.y > .65f || a.up().y < .78f)) || jumping) {
+        if (a.kind != 'O' && a.kind != 'Q' && a.up().y > .45f &&
+            body.p.y > track.ground(body.p) + .15f)
+            return launch(body, body.turned(-slip).f);
+        if (!followsTerrain(a.kind) && (body.p.y > .65f || a.up().y < .78f)) {
             velocity = body.turned(-slip).f * v + a.up() * 1.8f;
             cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
             state = State::Falling;
@@ -671,7 +814,11 @@ struct Race {
         traction(dt, turn, 10.f, brake);
         vec3 before = body.p;
         vec3 motion = body.turned(-slip).f;
-        body.p += motion * (v * dt);
+        vec3 next = before + motion * (v * dt);
+        next.y = track.ground(next);
+        if (track.sculpted && !terrainContact(track, body, next, dt))
+            return fly(track, dt);
+        body.p = next;
         if (track.water.depth(body.p) > 0)
             return enterWater(track, motion);
         if (track.blocked(body, before)) {
@@ -681,7 +828,6 @@ struct Race {
             v = 0;
             return;
         }
-        body.p.y = track.ground(body.p);
         if (body.p.y - before.y > v * dt * .55f || abs(body.p.x - track.center.x) > track.spacing * 129 ||
             abs(body.p.z - track.center.z) > track.spacing * 129) {
             body.p = before;
@@ -726,50 +872,26 @@ struct Race {
             return;
         time += dt;
         travel += v * dt;
+        if (jumping)
+            return fly(track, dt);
         if (grass)
             return offRoad(track, dt, gas, brake, steer);
         auto limits = track.spans[span];
         Frame a = track.sample(s), b = track.sample(std::min(s + 1, limits.y));
         float grip = a.kind == 'I' ? .28f : a.kind == 'D' ? .76f : 1.f;
-        if (!jumping)
-            v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
-                      0.f, 66.f);
+        v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
+                  0.f, 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
-        if (!jumping) {
-            float turn = steer * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
-            yaw += turn;
-            float lateralGrip = a.kind == 'I'                                     ? 3.1f
-                                : a.kind == 'D'                                   ? 16.f
-                                : a.kind == 'B' || a.kind == 'O' || a.kind == 'K' || a.kind == 'Q' ? 48.f
-                                                                                  : 33.f;
-            traction(dt, turn, lateralGrip, brake);
-        }
+        float turn = steer * std::min(1.12f, std::max(.55f, v * .09f)) * dt;
+        yaw += turn;
+        float lateralGrip = a.kind == 'I' ? 3.1f : a.kind == 'D' ? 16.f :
+                            a.kind == 'B' || a.kind == 'O' || a.kind == 'K' || a.kind == 'Q' ? 48.f : 33.f;
+        traction(dt, turn, lateralGrip, brake);
         float angle = yaw - slip - a.heading;
         float curvature = (b.heading - a.heading) / std::max(.01f, b.s - a.s);
         float progress = v * cos(angle) / (1 - x * curvature);
+        float oldX = x;
         x += v * sin(angle) * dt;
-        if (a.kind == 'J' && !jumping && a.phase >= .375f && a.phase < .625f) {
-            jumping = true;
-            jumpY = a.p.y;
-            vertical = progress * a.f.y;
-        }
-        if (jumping) {
-            vertical -= 9.81f * dt;
-            jumpY += vertical * dt;
-            if (a.phase >= .625f || a.kind != 'J') {
-                if (jumpY < a.p.y - .6f) {
-                    body = pose(track);
-                    crash(a, 1);
-                    return;
-                }
-                if (jumpY <= a.p.y)
-                    jumping = false;
-            } else if (jumpY < .1f) {
-                body = pose(track);
-                crash(body, 1);
-                return;
-            }
-        }
         bool inTunnel = a.kind == 'T' && abs(a.phase - .5f) * tileSize < Tunnel::length + 1;
         float wallLimit = guarded(a.kind) ? 4.76f : 4.94f;
         bool wallHit = (inTunnel || a.kind == 'P' || guarded(a.kind)) && abs(x) > wallLimit;
@@ -808,15 +930,35 @@ struct Race {
             (a.kind == 'O' && ((a.up().y < 0 && normalForce < 0) || (abs(a.f.y) > .8f && v < .5f))))
             return leaveRoad(track, a);
         float next = s + progress * dt;
+        Frame ahead = track.sample(clamp(next, limits.x, limits.y));
+        if (ahead.p.y - a.p.y > 1) {
+            body = pose(track);
+            return crash(body, 1);
+        }
+        bool terrain = track.sculpted && followsTerrain(a.kind) && followsTerrain(ahead.kind);
+        bool edge = ahead.gap() || a.p.y - ahead.p.y > 1;
+        if (terrain || edge || guarded(a.kind) || a.kind == 'H' || a.kind == 'j') {
+            Frame car = a;
+            car.p += a.r * oldX;
+            if (terrain)
+                track.alignToGround(car);
+            car = car.turned(yaw - a.heading);
+            if (terrain && !edge) {
+                vec3 contact = ahead.p + ahead.r * x;
+                contact.y = track.ground(contact) - turf;
+                terrainContact(track, car, contact, dt);
+            } else {
+                // On smooth decks the change in tangent gives the required normal impulse.
+                float bend = progress * dot(ahead.f - a.f, a.up());
+                if (edge || (a.up().y > .45f && bend < -9.81f * a.up().y * dt))
+                    launch(car, car.turned(-slip).f);
+            }
+            if (jumping)
+                return fly(track, dt);
+        }
         float before = s;
         s = clamp(next, limits.x, limits.y);
-        // Only new, forward travel counts. Rejoining further ahead consumes the
-        // detour allowance; a larger skip must be recovered by returning to the route.
-        float start = std::max(before, furthest);
-        if (span == 0 && s > start && before <= rejoinLimit(track)) {
-            covered += s - start;
-            furthest = s;
-        }
+        credit(track, before);
         if (span == 0 && next >= limits.y) {
             if (!missedRoute(track)) {
                 state = State::Finished;

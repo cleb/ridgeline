@@ -41,7 +41,14 @@ int test() {
     Race race;
     for (int i = 0; i < 12000 && race.state == State::Driving; i++) {
         float desired = c.sample(race.s + race.v * .1f).heading - .05f * race.x;
-        race.step(c, 1.f / 120, 1, 0, clamp((desired - race.yaw) * 9.f, -1.f, 1.f));
+        float target = 66;
+        for (float look : {0.f, 30.f, 65.f}) {
+            char piece = c.sample(race.s + look).kind;
+            if (piece == 'H' || piece == 'U')
+                target = 22;
+        }
+        race.step(c, 1.f / 120, race.v < target, race.v > target + 1,
+                  clamp((desired - race.yaw) * 9.f, -1.f, 1.f));
     }
     if (race.state != State::Finished || race.time > 60)
         return 7;
@@ -194,18 +201,82 @@ int test() {
     rg2[2] = '2';
     if (!loaded.decode(rg2) || loaded != terrain)
         return 44;
+    Layout legacy;
+    legacy.put({8, 9}, {'A', 0});
+    legacy.put({8, 8}, {'J', 0});
+    legacy.put({8, 7}, {'R', 0});
+    legacy.put({8, 6}, {'r', 0});
+    auto rg3 = legacy.encode();
+    rg3[2] = '3';
+    if (!loaded.decode(rg3) || loaded.get({8, 8}).kind != 'g' || loaded.get({8, 7}).kind != 'e' ||
+        loaded.get({8, 6}).kind != 'b')
+        return 58;
+    for (std::string_view pieces : {"AJjSS", "AJRLSS", "ALRLSS", "ADSS"}) {
+        Layout line;
+        for (int i = 0; i < int(pieces.size()); ++i)
+            line.put({8, 9 - i}, {pieces[i], pieces[i] == 'L' && i > 1 ? 2 : 0});
+        if (pieces[1] == 'D') {
+            auto top = Terrain::node(Layout::center({8, 8}));
+            for (int j = -21; j <= 4; ++j)
+                line.terrain.set(top + ivec2(0, j), 12 - 3 * std::max(j, 0));
+        }
+        if (!loaded.decode(line.encode()) || loaded != line)
+            return 59;
+        Course runway(line);
+        for (float limit : {6.f, 66.f}) {
+            Race car;
+            int flights = 0;
+            char landing = 0;
+            for (int i = 0; i < 20000 && car.state == State::Driving; ++i) {
+                bool flying = car.jumping;
+                vec3 before = car.pose(runway).p;
+                car.step(runway, 1.f / 120, car.v < limit, car.v > limit + 1, 0);
+                if (!flying && car.jumping) {
+                    if (distance(before, car.body.p) < .95f * car.v / 120)
+                        return 64;
+                    if (pieces[1] == 'D' && (abs(car.body.p.z) > .4f || car.velocity.y < 7))
+                        return 65;
+                    ++flights;
+                }
+                if (flying && !car.jumping && !landing)
+                    landing = runway.sample(car.s).kind;
+            }
+            if (limit == 6 && pieces[1] == 'J') {
+                if (car.state != State::Crashed)
+                    return 60;
+                continue;
+            }
+            if (car.state != State::Finished || car.covered < runway.length() - .1f)
+                return 61;
+            // At speed the downhill ramp also drops away under the car.
+            if (limit == 6 ? flights != 0 : flights != (pieces[2] == 'R' ? 2 : 1))
+                return 62;
+            if (limit == 66 && landing != pieces[2])
+                return 63;
+        }
+        if (pieces[1] == 'J') {
+            Race wide;
+            wide.s = runway.path[runway.ends[0]].s + 80;
+            wide.v = 40;
+            wide.x = 5.99f;
+            wide.yaw = .2f;
+            wide.step(runway, 1.f / 120, 0, 0, 0);
+            if (!wide.jumping || wide.state != State::Driving || wide.velocity.x < 7)
+                return 66;
+        }
+    }
     Workshop hills;
     hills.map = {};
     hills.map.put({8, 9}, {'A', 0});
-    hills.map.put({8, 8}, {'R', 0, 2});
+    hills.map.put({8, 8}, {'L', 0, 3});
     hills.map.put({8, 7}, {'r', 0, 3});
-    hills.map.put({9, 7}, {'R', 1, 3});
+    hills.map.put({9, 7}, {'L', 3, 3});
     hills.map.put({10, 7}, {'S', 1});
     auto node = Terrain::node(Layout::center({7, 8}));
     hills.height = 21;
     hills.sculpt(node, false);
     hills.sculpt(node + ivec2(0, 4), false);
-    if (hills.map.terrain.get(node + ivec2(0, 2)) != 21 || hills.map.get({8, 8}).kind != 'R')
+    if (hills.map.terrain.get(node + ivec2(0, 2)) != 21 || hills.map.get({8, 8}).kind != 'L')
         return 45;
     hills.restore(hills.undo, hills.redo);
     if (hills.map.terrain.get(node) != 0)
@@ -213,7 +284,7 @@ int test() {
     hills.restore(hills.redo, hills.undo);
     hills.map.terrain.set(node + ivec2(-4, 0), -7);
     hills.map.terrain.set(Terrain::node(Layout::center({8, 8})), 48);
-    hills.map.terrain.set(Terrain::node(Layout::center({8, 9})), 35);
+    hills.map.terrain.set(Terrain::node(Layout::center({8, 9})), 3);
     auto underTurn = Terrain::node(Layout::center({8, 7}) + vec3(17, 0, 17));
     hills.map.terrain.set(underTurn, -8);
     if (!loaded.decode(hills.map.encode()) || loaded != hills.map)
@@ -222,10 +293,10 @@ int test() {
     if (abs(elevated.ground(Terrain::point(node)) - turf - 21) > .01f ||
         abs(elevated.ground(Terrain::point(node + ivec2(-4, 0))) - turf + 7) > .01f ||
         elevated.ground(Layout::center({8, 8})) > 8 ||
-        abs(elevated.ground(Layout::center({8, 9})) - turf - 35) > .01f ||
+        abs(elevated.ground(Layout::center({8, 9})) - turf - 3) > .01f ||
         abs(elevated.ground(Terrain::point(underTurn)) - turf + 8) > .01f)
         return 48;
-    if (elevated.path[elevated.ends[1]].p.y != 12 || elevated.path[elevated.ends[2]].p.y != 18 ||
+    if (elevated.path[elevated.ends[1]].p.y != 18 || elevated.path[elevated.ends[2]].p.y != 18 ||
         elevated.path[elevated.ends[3]].p.y != 0)
         return 49;
     for (float speed : {12.f, 36.f}) {
@@ -491,7 +562,7 @@ int main(int argc, char **argv) try {
     Dust dust;
     TireTrails trails;
     Meadow meadow;
-    float best = 0;
+    float best = 0, chasePitch = 0;
     bool edit = false, workshopScene = false, pause = false, hood = false;
     double prev = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
@@ -519,6 +590,7 @@ int main(int argc, char **argv) try {
                 editor.message = "Place a start before driving";
             editor.previous = ivec2(-1);
             race = {};
+            chasePitch = 0;
             dust = {};
             trails = {};
             pause = false;
@@ -548,6 +620,7 @@ int main(int argc, char **argv) try {
             vec3 up;
             if (key(ImGuiKey_R)) {
                 race = {};
+                chasePitch = 0;
                 dust = {};
                 trails = {};
                 pause = false;
@@ -561,11 +634,11 @@ int main(int argc, char **argv) try {
             float steer =
                 int(down(ImGuiKey_D, ImGuiKey_RightArrow)) - int(down(ImGuiKey_A, ImGuiKey_LeftArrow));
             if (!pause) {
-                while (dt > 0) {
-                    float step = std::min(dt, 1.f / 120);
+                int steps = int(ceil(dt * 120));
+                for (int i = 0; i < steps; ++i) {
+                    float step = dt / steps;
                     race.step(c, step, gas, brake, steer);
                     trails.record(c, race);
-                    dt -= step;
                 }
                 if (race.state == State::Finished && (!best || race.time < best))
                     best = race.time;
@@ -585,12 +658,22 @@ int main(int argc, char **argv) try {
             } else {
                 up = a.up();
                 Frame chase = a.turned(-.78f * race.slip);
+                if (a.kind == 'O' || a.kind == 'Q' || a.kind == 'B' || hood)
+                    chasePitch = chase.f.y;
+                else {
+                    chasePitch = mix(chasePitch, chase.f.y, 1 - exp(-6.f * dt));
+                    vec3 flat = normalize(vec3(chase.f.x, 0, chase.f.z));
+                    chase.f = flat * sqrt(std::max(0.f, 1 - chasePitch * chasePitch)) + Y * chasePitch;
+                    chase.r = normalize(chase.r - chase.f * dot(chase.f, chase.r));
+                    up = chase.up();
+                }
                 eye = hood ? a.at(0, 1.37, .55) : chase.at(0, 3.08, -7.36);
                 target = hood ? a.at(0, 1.21f, 9) : chase.at(0, 1.04f, 9);
             }
             vehicle(dynamic, a, race.travel, brake && race.state == State::Driving);
             if (!pause) {
-                bool dirt = race.state == State::Driving && !race.grass && a.kind == 'D' && race.v > 3;
+                bool dirt = race.state == State::Driving && !race.grass && !race.jumping && a.kind == 'D' &&
+                            race.v > 3;
                 dust.update(std::min(.1f, ui::GetIO().DeltaTime), a, dirt ? race.v : 0);
             }
             particles = dust.draw(eye, target, up);

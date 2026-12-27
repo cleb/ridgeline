@@ -538,7 +538,7 @@ Mesh world(const Course &track) {
     Builder flat;
     for (size_t i = 1; i < track.path.size(); i++) {
         Frame a = track.path[i - 1], c = track.path[i];
-        if (c.separate || (c.kind == 'J' && c.phase > .375f && c.phase <= .625f))
+        if (!c.hasDeck())
             continue;
         if (!track.sculpted || !followsTerrain(c.kind)) {
             deck(b, a, c);

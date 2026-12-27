@@ -84,12 +84,19 @@ brush for gradual climbs. Stunts, tunnels, elevated decks and lakes keep
 their clearance without erasing saved heights. Undo and redo work across
 both layers.
 
-Use **Raised** for an elevated straight or **High turn** for a corner.
-The four deck levels are 6, 12, 18 and 24 metres. Adjacent pieces join at
-the lower level and ramp back to the ground at open ends. You can sculpt
+Use **Raised** for a level elevated straight or **High turn** for a corner.
+Connect them to the ground with **Ramp**. Its arrow points uphill, so rotate
+the exit ramp 180 degrees. Match the elevation of adjoining pieces (6, 12,
+18 or 24 metres). Open ends stay at deck height. You can sculpt
 the ground beneath the deck. Raised pieces, bridges and the upper deck of
 flyovers have guardrails. At low speed you can scrape along a rail;
 hitting one at high speed ends the run.
+
+Place **Takeoff** and **Landing** in adjacent cells with both arrows pointing
+along the route. The pieces leave a gap between their lips. For a jump onto
+an elevated straight, put **Raised** directly after **Takeoff** at the same
+height instead. Speed and slope determine how far the car flies. Ease off
+before a hilltop or ramp crest to keep the tires on the road.
 
 Choose **Hill** or **Tunnel** and set **Elevation** before painting. The four
 levels range from 12 to 48 metres. A tunnel painted onto a hill keeps the

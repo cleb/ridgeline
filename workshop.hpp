@@ -81,7 +81,7 @@ struct Workshop {
         }
         if (erase || brush.kind != '*') {
             Tile stamp = erase ? Tile{} : brush;
-            if (stamp.kind != 'T' && stamp.kind != 'E' && !raised(stamp.kind))
+            if (stamp.kind != 'T' && stamp.kind != 'E' && !raised(stamp.kind) && !jumpRamp(stamp.kind))
                 stamp.elevation = 2;
             if (Layout::inside(previous) && stamp.kind != 'A') {
                 auto delta = p - previous;
@@ -123,11 +123,11 @@ struct Workshop {
         {'*', "Draw"},      {'.', "Erase"},    {'A', "Start"},  {'S', "Straight"},
         {'C', "Corner"},    {'B', "Bank"},     {'X', "Cross"},  {'D', "Dirt"},
         {'I', "Ice"},       {'K', "S-bend"},   {'H', "Crest"},  {'U', "Bridge"},
-        {'O', "Loop"},      {'J', "Jump"},     {'Q', "Roll"},   {'P', "Pipe"},
+        {'O', "Loop"},      {'J', "Takeoff"},  {'Q', "Roll"},   {'P', "Pipe"},
         {'T', "Tunnel"},    {'V', "Flyover"},  {'Z', "Slalom"}, {'W', "Water"},
         {'F', "Forest"},    {'G', "Stands"},   {'Y', "Garage"}, {'M', "Turbine"},
         {'d', "Dirt turn"}, {'i', "Ice turn"}, {'E', "Hill"},
-        {'R', "Raised"},    {'r', "High turn"}};
+        {'R', "Raised"},    {'r', "High turn"}, {'L', "Ramp"},  {'j', "Landing"}};
 
     void sculpt(glm::ivec2 node, bool erase) {
         if (!Terrain::inside(node) || node == lastNode)
@@ -278,7 +278,7 @@ struct Workshop {
                     arrow(cell, (brush.dir + 2) % 4, ink);
             }
             auto tile = map.get(source);
-            const char *name = "Grass";
+            const char *name = legacyDeck(tile.kind) ? "Auto deck" : tile.kind == 'g' ? "Jump" : "Grass";
             for (auto tool : tools)
                 if (tile.kind != '.' && tool.code == tile.kind)
                     name = tool.label;
@@ -351,7 +351,7 @@ struct Workshop {
             bool active = brush.kind == code;
             if (active)
                 ui::PushStyleColor(ImGuiCol_Button, ImVec4(.035f, .47f, .41f, 1));
-            if (ui::Button(name, {92, 26}))
+            if (ui::Button(name, {92, 24}))
                 brush.kind = code;
             if (active)
                 ui::PopStyleColor();
@@ -361,11 +361,14 @@ struct Workshop {
             brush.dir = (brush.dir + 1) % 4;
         ui::SameLine();
         ui::TextColored(accent, "%s", names[brush.dir]);
-        if (brush.kind == 'E' || brush.kind == 'T' || raised(brush.kind)) {
+        if (brush.kind == 'E' || brush.kind == 'T' || raised(brush.kind) || jumpRamp(brush.kind)) {
             ui::SetNextItemWidth(165);
             ui::SliderInt("Elevation", &brush.elevation, 1, 4, "%d", ImGuiSliderFlags_AlwaysClamp);
-            ui::TextColored(accent, "%d m   /   %s", int(brush.height()),
-                            raised(brush.kind) ? "Auto ramps + guardrails" : "Hill over tunnel keeps road");
+            const char *tip = brush.kind == 'L' ? "Arrow points uphill"
+                              : jumpRamp(brush.kind) ? "Arrow points along travel"
+                              : raised(brush.kind) ? "Level deck + guardrails"
+                                                   : "Hill over tunnel keeps road";
+            ui::TextColored(accent, "%d m   /   %s", int(brush.height()), tip);
         }
     }
     void layoutControls(bool &fit) {

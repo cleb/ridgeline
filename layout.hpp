@@ -8,8 +8,10 @@
 constexpr int gridSize = 16;
 constexpr float tileSize = 136;
 constexpr float turf = -.085f;
-constexpr std::string_view roads = "ASCBXOHKTDIPJZUVQdiRr";
-constexpr bool raised(char kind) { return kind == 'R' || kind == 'r'; }
+constexpr std::string_view roads = "ASCBXOHKTDIPJZUVQdiRrLjebg";
+constexpr bool legacyDeck(char kind) { return kind == 'e' || kind == 'b'; }
+constexpr bool raised(char kind) { return kind == 'R' || kind == 'r' || kind == 'L' || legacyDeck(kind); }
+constexpr bool jumpRamp(char kind) { return kind == 'J' || kind == 'j'; }
 constexpr bool guarded(char kind) { return raised(kind) || kind == 'U'; }
 constexpr std::string_view scenery = "FWGYME";
 const glm::ivec2 directions[] = {{0, -1}, {1, 0}, {0, 1}, {-1, 0}};
@@ -17,10 +19,12 @@ struct Tile {
     char kind = '.';
     int dir = 0;
     int elevation = 2;
-    float height() const { return (raised(kind) ? 6.f : 12.f) * elevation; }
+    float height() const { return (raised(kind) || jumpRamp(kind) ? 6.f : 12.f) * elevation; }
     bool operator==(const Tile &) const = default;
     bool road() const { return roads.find(kind) != roads.npos; }
-    bool corner() const { return kind == 'C' || kind == 'B' || kind == 'd' || kind == 'i' || kind == 'r'; }
+    bool corner() const {
+        return kind == 'C' || kind == 'B' || kind == 'd' || kind == 'i' || kind == 'r' || kind == 'b';
+    }
     bool crossing() const { return kind == 'X' || kind == 'V'; }
     int exit(int incoming) const {
         if (!road())
@@ -107,6 +111,8 @@ struct Layout {
                 return false;
             used[index(p)] |= mask;
             char kind = t.kind;
+            if (jumpRamp(kind) && in != t.dir)
+                kind = kind == 'J' ? 'j' : 'J';
             if (kind == 'd')
                 kind = 'D';
             if (kind == 'i')
@@ -145,7 +151,7 @@ struct Layout {
         return result;
     }
     std::string encode() const {
-        std::string code = "RG3:";
+        std::string code = "RG4:";
         for (auto t : tiles) {
             code += t.kind;
             code += char('0' + t.dir);
@@ -157,7 +163,7 @@ struct Layout {
     }
     bool decode(std::string_view code) {
         Layout next;
-        bool sculpted = code.starts_with("RG3:");
+        bool sculpted = code.starts_with("RG3:") || code.starts_with("RG4:");
         if (code.starts_with("RG1:") || code.starts_with("RG2:") || sculpted) {
             int stride = code[2] == '1' ? 2 : 3;
             size_t end = 4 + tiles.size() * stride;
@@ -173,6 +179,9 @@ struct Layout {
             for (int i = 0; i < int(tiles.size()); ++i) {
                 int pos = 4 + stride * i;
                 Tile t{code[pos], code[pos + 1] - '0', stride == 3 ? code[pos + 2] - '0' : 2};
+                // Preserve the old self-ramping decks and single-tile jumps on import.
+                if (code[2] != '4')
+                    t.kind = t.kind == 'R' ? 'e' : t.kind == 'r' ? 'b' : t.kind == 'J' ? 'g' : t.kind;
                 if (t.dir < 0 || t.dir > 3 || t.elevation < 1 || t.elevation > 4 ||
                     (!t.road() && t.kind != '.' && scenery.find(t.kind) == scenery.npos) ||
                     (t.kind == 'A' && next.start() >= 0))

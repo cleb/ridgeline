@@ -19,7 +19,7 @@ struct Opponent {
     Race car;
     std::mt19937 random;
     int lastObstacle = -1;
-    bool mistake = false, retired = false;
+    bool mistake = false, retired = false, collided = false;
     float stranded = 0;
 
     void reset(const Driver *choice, unsigned seed) {
@@ -28,8 +28,50 @@ struct Opponent {
         car.x = 3.2f;
         random.seed(seed);
         lastObstacle = -1;
-        mistake = retired = false;
+        mistake = retired = collided = false;
         stranded = 0;
+    }
+
+    static bool touching(const Frame &a, const Frame &b) {
+        vec3 delta = b.at(0, .67f) - a.at(0, .67f);
+        if (dot(delta, delta) > 27)
+            return false;
+        // Separating axes of the two oriented chassis, including bank and pitch.
+        auto radius = [](const Frame &car, vec3 axis) {
+            return 1.04f * abs(dot(car.r, axis)) + .67f * abs(dot(car.up(), axis)) +
+                   2.22f * abs(dot(car.f, axis));
+        };
+        auto separated = [&](vec3 axis) {
+            return abs(dot(delta, axis)) > radius(a, axis) + radius(b, axis);
+        };
+        for (vec3 u : {a.r, a.up(), a.f}) {
+            if (separated(u))
+                return false;
+            for (vec3 v : {b.r, b.up(), b.f})
+                if (separated(cross(u, v)))
+                    return false;
+        }
+        return !separated(b.r) && !separated(b.up()) && !separated(b.f);
+    }
+
+    void raceStep(const Course &track, Race &player, float dt, float gas, bool brake, float steer) {
+        bool racing = player.state == State::Driving;
+        player.step(track, dt, gas, brake, steer);
+        if (!driver || (!racing && !collided) || !player.time)
+            return;
+        step(track, dt);
+        if (retired || player.state != State::Driving || car.state != State::Driving)
+            return;
+        Frame a = player.pose(track), b = car.pose(track);
+        if (!touching(a, b))
+            return;
+        collided = retired = true;
+        player.body = a;
+        car.body = b;
+        player.jumping = car.jumping = false;
+        float side = dot(b.p - a.p, a.r) >= 0 ? 1.f : -1.f;
+        player.crash(a, side);
+        car.crash(b, dot(a.r, b.r) >= 0 ? -side : side);
     }
 
     void step(const Course &track, float dt) {

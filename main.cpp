@@ -80,6 +80,27 @@ int test() {
     straightMap.put({8, 8}, {'A', 0});
     straightMap.put({8, 7}, {'S', 0});
     Course sprint(straightMap);
+    Race player;
+    rival.reset(&drivers[0], 1);
+    rival.raceStep(sprint, player, 1.f / 120, 1, false, 0);
+    if (rival.collided)
+        return 82;
+    player.jumping = true;
+    player.body = rival.car.pose(sprint);
+    player.body.p.y += 3;
+    rival.raceStep(sprint, player, 1.f / 120, 0, false, 0);
+    if (rival.collided)
+        return 83;
+    player = {};
+    player.s = rival.car.s + 4.45f;
+    player.x = rival.car.x;
+    rival.car.v = 20;
+    rival.raceStep(sprint, player, 1.f / 120, 0, false, 0);
+    if (!rival.collided || player.state != State::Crashed || rival.car.state != State::Crashed)
+        return 84;
+    rival.raceStep(sprint, player, 1.f / 120, 0, false, 0);
+    if (!player.elapsed || !rival.car.elapsed)
+        return 85;
     Race backing;
     backing.s = backing.covered = backing.furthest = 40;
     backing.v = 8;
@@ -701,7 +722,9 @@ void hud(const Course &c, const Race &r, const Opponent &opponent, float best, b
     ui::End();
     panel("keys", 22, h - 22, 0, 1);
     ui::TextColored(mint, "TAB  Workshop     C  Camera     R  Retry     P  Pause");
-    if (r.state == State::Splash && r.elapsed > 2.6f)
+    if (opponent.collided)
+        ui::TextColored({1, .38f, .18f, 1}, "COLLISION   /   Both drivers lose   /   R  Restart");
+    else if (r.state == State::Splash && r.elapsed > 2.6f)
         ui::TextColored(mint, "SUBMERGED    /    R  Restart");
     else if (r.state == State::Crashed && r.elapsed >= 1.35f)
         ui::TextColored({1, .38f, .18f, 1}, "GAME OVER    /    R  Restart");
@@ -823,10 +846,7 @@ int main(int argc, char **argv) try {
                 int steps = int(ceil(dt * 120));
                 for (int i = 0; i < steps; ++i) {
                     float step = dt / steps;
-                    bool racing = race.state == State::Driving;
-                    race.step(c, step, int(forward) - int(reverse), forward && reverse, steer);
-                    if (racing && race.time > 0)
-                        opponent.step(c, step);
+                    opponent.raceStep(c, race, step, int(forward) - int(reverse), forward && reverse, steer);
                     trails.record(c, race);
                 }
                 if (race.state == State::Finished && (!best || race.time < best))
@@ -873,7 +893,7 @@ int main(int argc, char **argv) try {
             if (opponent.driver) {
                 const Race &other = opponent.car;
                 Frame rival = other.pose(c);
-                if (distance(eye, rival.p) > 3 && distance(a.p, rival.p) > 2.5f) {
+                if (opponent.collided || distance(eye, rival.p) > 3) {
                     Builder model;
                     vehicle(model, rival, other.travel, other.braking, opponent.driver->paint);
                     if (other.state == State::Crashed)

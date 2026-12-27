@@ -37,8 +37,8 @@ after stopping. Hold both to brake without shifting. The speedometer shows
 (cautious rookie), Juno (fastest on straights, prone to mistakes), Vale
 (strongest in corners), and back to solo. Both cars start on your first
 throttle input. The rival steers, brakes and takes jumps under the same
-physics as you, but the two cars can pass through each other. A rival who
-crashes is out; you still need to finish. **R** retries with the same rival.
+physics as you. If the cars touch during the race, both drivers lose. If
+your rival crashes alone, you still need to finish. **R** retries with the same rival.
 Changing rivals while paused or at the finish resets the run.
 
 Keep accelerating through loops. Steer slightly right on the climb and left

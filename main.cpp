@@ -64,6 +64,28 @@ int test() {
     straightMap.put({8, 8}, {'A', 0});
     straightMap.put({8, 7}, {'S', 0});
     Course sprint(straightMap);
+    Race backing;
+    backing.s = backing.covered = backing.furthest = 40;
+    backing.v = 8;
+    backing.step(sprint, 1.f / 120, -1, 0, 0);
+    if (!backing.braking || backing.s <= 40 || backing.v >= 8)
+        return 70;
+    for (int i = 0; i < 360; ++i)
+        backing.step(sprint, 1.f / 120, -1, 0, 0);
+    if (backing.gear != -1 || backing.s >= 25 || backing.v > 10 || backing.covered > 42)
+        return 71;
+    backing.step(sprint, 1.f / 120, -1, 0, 1);
+    if (backing.yaw >= 0 || backing.braking)
+        return 72;
+    Race reverseStart;
+    for (int i = 0; i < 240; ++i)
+        reverseStart.step(sprint, 1.f / 120, -1, 0, 0);
+    if (!reverseStart.grass || reverseStart.body.p.z < tileSize / 2 + 5 || reverseStart.covered != 0)
+        return 73;
+    for (int i = 0; i < 480; ++i)
+        reverseStart.step(sprint, 1.f / 120, 1, 0, 0);
+    if (reverseStart.gear != 1 || reverseStart.grass || reverseStart.s <= 0)
+        return 74;
     for (bool grass : {false, true}) {
         Race parked;
         parked.s = 40;
@@ -560,7 +582,7 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     ui::End();
     panel("speed", w - 22, h - 22, 1, 1);
     ui::PushFont(nullptr, 44);
-    ui::Text("%03d", int(r.v * 3.6f));
+    ui::Text("%s%03d", r.gear < 0 ? "R  " : "", int(r.v * 3.6f));
     ui::PopFont();
     ui::SameLine();
     ui::TextColored(mint, "KM/H");
@@ -576,7 +598,7 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
              (c.sample(r.s).kind == 'Q' || c.sample(std::min(r.s + 65, c.spans[r.span].y)).kind == 'Q'))
         ui::TextColored(mint, "ROLL   /   90+ km/h   /   Steer right in, left out");
     else if (!r.s)
-        ui::TextUnformatted("W  Accelerate     A / D  Steer     S  Brake");
+        ui::TextUnformatted("W  Brake / Forward     A / D  Steer     S  Brake / Reverse");
     ui::End();
     if (r.state == State::Finished || pause) {
         panel("result", w * .5f, h * .36f, .5f, .5f);
@@ -671,15 +693,15 @@ int main(int argc, char **argv) try {
                 pause = !pause;
             if (key(ImGuiKey_C))
                 hood = !hood;
-            float gas = down(ImGuiKey_W, ImGuiKey_UpArrow);
-            float brake = down(ImGuiKey_S, ImGuiKey_DownArrow);
+            bool forward = down(ImGuiKey_W, ImGuiKey_UpArrow);
+            bool reverse = down(ImGuiKey_S, ImGuiKey_DownArrow);
             float steer =
                 int(down(ImGuiKey_D, ImGuiKey_RightArrow)) - int(down(ImGuiKey_A, ImGuiKey_LeftArrow));
             if (!pause) {
                 int steps = int(ceil(dt * 120));
                 for (int i = 0; i < steps; ++i) {
                     float step = dt / steps;
-                    race.step(c, step, gas, brake, steer);
+                    race.step(c, step, int(forward) - int(reverse), forward && reverse, steer);
                     trails.record(c, race);
                 }
                 if (race.state == State::Finished && (!best || race.time < best))
@@ -712,7 +734,7 @@ int main(int argc, char **argv) try {
                 eye = hood ? a.at(0, 1.37, .55) : chase.at(0, 3.08, -7.36);
                 target = hood ? a.at(0, 1.21f, 9) : chase.at(0, 1.04f, 9);
             }
-            vehicle(dynamic, a, race.travel, brake && race.state == State::Driving);
+            vehicle(dynamic, a, race.travel, race.braking && race.state == State::Driving);
             if (!pause) {
                 bool dirt = race.state == State::Driving && !race.grass && !race.jumping && a.kind == 'D' &&
                             race.v > 3;

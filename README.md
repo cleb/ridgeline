@@ -20,13 +20,17 @@ course and driving simulation checks without opening a window.
 
 | Control | Action |
 | --- | --- |
-| W / Up | Accelerate and start the timer |
-| S / Down | Brake |
+| W / Up | Drive forward or brake while reversing |
+| S / Down | Reverse (up to 36 km/h) or brake while moving forward |
 | A, D / Left, Right | Steer |
 | C | Toggle chase and hood view |
 | R / P | Restart / pause |
 | Tab | Switch between workshop and driving (resets the run) |
 | Esc | Quit |
+
+Press the opposite direction to brake. Keep holding it to change direction
+after stopping. Hold both to brake without shifting. The speedometer shows
+**R** in reverse.
 
 Keep accelerating through loops. Steer slightly right on the climb and left
 on the descent, then straighten out as the exit bends back to the grid.

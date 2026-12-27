@@ -526,7 +526,7 @@ struct Course {
             float along = dot(delta, forward);
             if (surface)
                 along *= (b.s - a.s) / dot(b.p - a.p, forward);
-            if (along < -.1f || along > b.s - a.s + .1f)
+            if (along < (a.separate ? 0.f : -.1f) || along > b.s - a.s + (b.s == spans[section].y ? 0.f : .1f))
                 continue;
             float at = clamp(a.s + along, a.s, b.s);
             Frame f = sample(at);
@@ -553,6 +553,8 @@ struct Race {
     quat initialRotation{1, 0, 0, 0};
     float elapsed = 0, side = 0, slip = 0;
     bool grass = false, jumping = false;
+    float gear = 1;
+    bool braking = false;
     int span = 0;
     float travel = 0, launchTravel = 0;
     float covered = 0, furthest = 0, missedFinishUntil = 0;
@@ -614,7 +616,8 @@ struct Race {
             return crash(surface, 1);
         float facing = std::atan2(dot(body.f, surface.r), dot(body.f, surface.f));
         yaw = surface.heading + facing;
-        slip = std::remainder(facing - std::atan2(dot(along, surface.r), dot(along, surface.f)), 2 * piF);
+        vec3 heading = along * gear;
+        slip = std::remainder(facing - std::atan2(dot(heading, surface.r), dot(heading, surface.f)), 2 * piF);
         v = speed;
         body = surface.turned(facing);
     }
@@ -628,7 +631,7 @@ struct Race {
         float horizontal = length(vec2(velocity.x, velocity.z));
         // Let the chassis pitch gradually instead of snapping to the velocity vector.
         vec3 forward = normalize(vec3(body.f.x, 0, body.f.z));
-        vec3 tangent = normalize(forward * horizontal + Y * velocity.y);
+        vec3 tangent = normalize(forward * horizontal + Y * (gear * velocity.y));
         body.f = normalize(mix(body.f, tangent, 1 - exp(-3.f * dt)));
         body.r = normalize(body.r - body.f * dot(body.r, body.f));
 
@@ -674,7 +677,7 @@ struct Race {
             span = section;
             s = road.s;
             x = offset;
-            if (!grass && span == oldSpan && s - from < (travel - launchTravel) * 1.25f + 2)
+            if (!grass && span == oldSpan && s - from < abs(travel - launchTravel) * 1.25f + 2)
                 credit(track, from);
             grass = false;
             return;
@@ -699,7 +702,7 @@ struct Race {
     }
 
     float steering(float steer, float dt, float maxRate) const {
-        return steer * std::min(maxRate, v * .09f) * dt;
+        return gear * steer * std::min(maxRate, v * .09f) * dt;
     }
 
     // Tire force can turn the velocity vector only so far in one time step.
@@ -816,9 +819,9 @@ struct Race {
         body = pose(track);
         if (a.kind != 'O' && a.kind != 'Q' && a.up().y > .45f &&
             body.p.y > track.ground(body.p) + .15f)
-            return launch(body, body.turned(-slip).f);
+            return launch(body, body.turned(-slip).f * gear);
         if (!followsTerrain(a.kind) && (body.p.y > .65f || a.up().y < .78f)) {
-            velocity = body.turned(-slip).f * v + a.up() * 1.8f;
+            velocity = body.turned(-slip).f * (gear * v) + a.up() * 1.8f;
             cameraOffset = normalize(vec3(a.r.x, 0, a.r.z)) * 13.f + Y * 3.f;
             state = State::Falling;
             return;
@@ -829,12 +832,12 @@ struct Race {
         body.r = cross(body.f, Y);
     }
     void offRoad(const Course &track, float dt, float gas, float brake, float steer) {
-        v = clamp(v + dt * (gas * 7 - brake * 16 - 2.2f - .014f * v * v), 0.f, 66.f);
+        v = clamp(v + dt * (gas * 7 - brake * 16 - 2.2f - .014f * v * v), 0.f, gear < 0 ? 10.f : 66.f);
         float turn = steering(steer, dt, .9f);
         body = body.turned(turn);
         traction(dt, turn, 10.f, brake);
         vec3 before = body.p;
-        vec3 motion = body.turned(-slip).f;
+        vec3 motion = body.turned(-slip).f * gear;
         vec3 next = before + motion * (v * dt);
         next.y = track.ground(next);
         if (track.sculpted && !terrainContact(track, body, next, dt))
@@ -892,16 +895,24 @@ struct Race {
         if (state == State::Finished || (v == 0 && gas == 0 && s == 0))
             return;
         time += dt;
-        travel += v * dt;
+        travel += gear * v * dt;
         if (jumping)
             return fly(track, dt);
+        // Signed throttle requests a gear. Never reverse the car's momentum mid-roll.
+        if (gas != 0 && v == 0)
+            gear = sign(gas);
+        if (gas * gear < 0)
+            brake = 1;
+        braking = brake > 0;
+        gas = braking ? 0 : abs(gas);
         if (grass)
             return offRoad(track, dt, gas, brake, steer);
         auto limits = track.spans[span];
         Frame a = track.sample(s), b = track.sample(std::min(s + 1, limits.y));
         float grip = a.kind == 'I' ? .28f : a.kind == 'D' ? .76f : 1.f;
-        v = clamp(v + dt * (grip * (gas * 13.f - brake * 24.f) - .0038f * v * v - 1.f - 9.81f * a.f.y),
-                  0.f, 66.f);
+        float power = gear < 0 ? 7.f : 13.f;
+        v = clamp(v + dt * (grip * (gas * power - brake * 24.f) - .0038f * v * v - 1.f - gear * 9.81f * a.f.y),
+                  0.f, gear < 0 ? 10.f : 66.f);
         // Only driver input changes yaw. The surface supplies pitch and bank.
         float turn = steering(steer, dt, 1.12f);
         yaw += turn;
@@ -910,9 +921,9 @@ struct Race {
         traction(dt, turn, lateralGrip, brake);
         float angle = yaw - slip - a.heading;
         float curvature = (b.heading - a.heading) / std::max(.01f, b.s - a.s);
-        float progress = v * cos(angle) / (1 - x * curvature);
+        float progress = gear * v * cos(angle) / (1 - x * curvature);
         float oldX = x;
-        x += v * sin(angle) * dt;
+        x += gear * v * sin(angle) * dt;
         bool inTunnel = a.kind == 'T' && abs(a.phase - .5f) * tileSize < Tunnel::length + 1;
         float wallLimit = guarded(a.kind) ? 4.76f : 4.94f;
         bool wallHit = (inTunnel || a.kind == 'P' || guarded(a.kind)) && abs(x) > wallLimit;
@@ -972,7 +983,7 @@ struct Race {
                 // On smooth decks the change in tangent gives the required normal impulse.
                 float bend = progress * dot(ahead.f - a.f, a.up());
                 if (edge || (a.up().y > .45f && bend < -9.81f * a.up().y * dt))
-                    launch(car, car.turned(-slip).f);
+                    launch(car, car.turned(-slip).f * gear);
             }
             if (jumping)
                 return fly(track, dt);

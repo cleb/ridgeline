@@ -61,6 +61,13 @@ struct Builder {
                 quad(v[i], v[i ^ j], v[i ^ j ^ k], v[i ^ k], color, mat);
             }
     }
+    void beam(vec3 start, vec3 end, float width, vec3 color) {
+        Frame axis;
+        axis.p = (start + end) * .5f;
+        axis.f = normalize(end - start);
+        axis.r = normalize(cross(axis.f, abs(axis.f.y) > .98f ? vec3(1, 0, 0) : Y));
+        box(axis, {}, {width, width, distance(start, end)}, color);
+    }
 };
 const vec3 black(.009, .012, .016), metal(.29, .33, .36), white(.84, .84, .78), red(.73, .034, .009);
 
@@ -365,7 +372,7 @@ struct Meadow {
                     float angle = piF * (k + rand()) / grassClumpsPerCell;
                     vec3 side = vec3(cos(angle), 0, sin(angle)) * (.42f + rand() * .32f);
                     float height = .18f + .225f * lush + .18f * rand();
-                    vec3 tint = mix(vec3(.16, .24, .044), vec3(.42, .35, .095), rand() * (1 - lush));
+                    vec3 tint = mix(vec3(.091, .175, .036), vec3(.31, .255, .074), rand() * (1 - lush));
                     float phase = rand() * 100;
                     for (int v : {0, 1, 2, 2, 1, 3}) {
                         float u = v & 1, y = v >> 1;
@@ -406,12 +413,13 @@ Mesh world(const Course &track) {
             if (abs(x) > 12 || abs(z) < 27)
                 tree(bore.axis.at(x, bore.roof(x, z), z));
         }
-    for (int i = 0; i < 4400; i++) {
+    for (int i = 0; i < 6800; i++) {
         float x = (rand() * 2 - 1) * (track.half.x + 410), z = (rand() * 2 - 1) * (track.half.z + 410);
         if (abs(x) > track.half.x + 140 || abs(z) > track.half.z + 140) {
             vec3 p = track.center + vec3(x, 0, z);
             p.y = track.ground(p);
-            tree(p);
+            if (p.y < 126 && simplex(vec2(x, z) * .009f) > -.62f)
+                tree(p);
         }
     }
     for (auto &bore : track.tunnels)
@@ -423,23 +431,69 @@ Mesh world(const Course &track) {
         if (k == 'F') {
             tree(a.p);
         } else if (k == 'Y') {
-            b.box(a, {0, 4, 0}, {16, 8, 16}, white);
-            b.box(a, {0, 3, -8}, {12, 5, .2}, black);
-            b.box(a, {0, 6.6, -8}, {12, 1, .3}, metal, 4);
-        } else if (k == 'G') {
-            for (int i = 0; i < 8; i++) {
-                b.box(a, {0, .5f + i * .55f, i * 1.8f - 6}, {32, 1 + i * 1.1f, 1.8f}, i % 2 ? red : metal);
+            b.box(a, {0, 3.85, 0}, {16, 7.7, 16}, vec3(.45), 10);
+            b.box(a, {0, 5.66, 0}, {16.4, .36, 16.4}, red);
+            b.box(a, {0, 6.7, 0}, {16.05, 1.38, 16.05}, {.022, .067, .083}, 4);
+            for (float side : {-1.f, 1.f}) {
+                for (int j = -8; j <= 8; j += 2) {
+                    b.box(a, {j, 6.68, side * 8.06f}, {.09, 1.68, .14}, metal);
+                    b.box(a, {side * 8.06f, 6.68, j}, {.14, 1.68, .09}, metal);
+                }
+                for (float x : {-5.f, 0.f, 5.f}) {
+                    b.box(a, {x, 2.46, side * 8.02f}, {4.64, 5, .18}, black);
+                    for (int j = 0; j < 10; ++j)
+                        b.box(a, {x, .24f + j * .47f, side * 8.13f}, {4.32, .435, .09},
+                              j == 6 ? vec3(.047,.092,.105) : vec3(.21,.24,.26), j == 6 ? 4 : 0);
+                    b.box(a, {x, 5.2, side * 8.1f}, {2.6, .09, .21}, white, 5);
+                }
             }
-            for (float x : {-15.f, 15.f})
-                b.box(a, {x, 6, 6}, {.5, 12, .5}, metal);
+        } else if (k == 'G') {
+            b.box(a, {0, .17, 0}, {32, .55, 15}, metal, 10);
+            for (int i = 0; i < 8; i++) {
+                float z = i * 1.8f - 6, y = 1 + i * 1.1f;
+                b.box(a, {0, y - .22f, z}, {32, .44, 1.8}, vec3(.29), 10);
+                for (int j = -18; j <= 18; ++j) {
+                    if (j % 10 == 0)
+                        continue;
+                    float x = j * .82f;
+                    vec3 tint = (i + abs(j) / 5) % 5 == 0 ? white : vec3(.46, .025, .014);
+                    b.box(a, {x, y + .27f, z}, {.68, .34, .62}, tint);
+                    b.box(a, {x, y + .65f, z + .29f}, {.68, .6, .12}, tint);
+                }
+            }
+            for (float x : {-15.f, -7.5f, 0.f, 7.5f, 15.f}) {
+                b.box(a, {x, 6, 7.5}, {.3, 12, .3}, metal);
+                b.beam(a.at(x, .3, -6.6), a.at(x, 8.5, 7.5), .34f, metal);
+                b.beam(a.at(x, 8, 7.5), a.at(x, 11.8, -4), .18f, metal);
+                b.box(a, {x, 11.55, 0}, {.22, .36, 16}, metal);
+            }
+            for (float side : {-1.f, 1.f}) {
+                b.box(a, {side * 16, 11.85, 0}, {.29, .64, 16}, metal);
+                b.box(a, {0, 11.62, side * 7.85f}, {34, .32, .24}, red);
+                for (int i = 0; i < 8; ++i) {
+                    float z = i * 1.8f - 6;
+                    b.box(a, {side * 15.9f, 1.48f + i * 1.1f, z}, {.085, 1.3, .085}, metal);
+                }
+                b.beam(a.at(side * 15.9f, 2.1, -6), a.at(side * 15.9f, 9.8, 6.6), .09f, metal);
+            }
         } else if (k == 'M') {
-            b.box(a, {0, 22, 0}, {2, 44, 2}, white);
+            auto rim = [&](int j, float h, float radius) {
+                float angle = j * piF / 10;
+                return a.at(radius * cos(angle), h, radius * sin(angle));
+            };
+            for (int j = 0; j < 20; ++j)
+                b.quad(rim(j, -.4f, 1.38f), rim(j + 1, -.4f, 1.38f), rim(j + 1, 44, .69f),
+                       rim(j, 44, .69f), white);
+            b.box(a, {0, 44, .45}, {2.1, 2.25, 4.8}, white);
+            b.box(a, {0, 45.27, 1.6}, {.32, .27, .32}, red, 5);
             for (int i = 0; i < 3; i++) {
                 Frame blade = a;
-                blade.p = a.at(0, 44, -2);
+                blade.p = a.at(0, 44, -2.25);
                 blade.r = a.r * cos(i * 2 * piF / 3) + Y * sin(i * 2 * piF / 3);
-                b.box(blade, {12, 0, 0}, {24, 1.2, .48}, white);
-                b.box(blade, {23, 0, 0}, {2, 1.23, .51}, red);
+                b.box(blade, {0, 0, 0}, {2, 2, 1.4}, white);
+                b.quad(blade.at(0, -.34), blade.at(0, .34), blade.at(5, .68), blade.at(5, -1.07), white);
+                b.quad(blade.at(5, -1.07), blade.at(5, .68), blade.at(21, .41), blade.at(21, -.12), white);
+                b.quad(blade.at(21, -.12), blade.at(21, .41), blade.at(24, .42), blade.at(24, .18), red);
             }
         } else if (k == 'Z') {
             b.box(a, {0, .65, 0}, {8.5, 1.4, 1.25}, red);
@@ -460,25 +514,31 @@ Mesh world(const Course &track) {
             // Interpolate lateral distance and arc length for continuous tire ruts on bends.
             for (auto [f, x] : {std::pair{a, -6.f}, {a, 6.f}, {c, 6.f}, {a, -6.f}, {c, 6.f}, {c, -6.f}})
                 b.mesh.push_back({f.at(x, 0), f.up(), {x, f.s, 0}, c.kind == 'I' ? 8.f : 9.f});
-        } else if (c.kind == 'Q') {
-            // Subdivide the twisting deck to keep the centerline on the driving surface.
+        } else {
+            // Carry arc length and lateral position through bends and terrain clipping.
             auto point = [](const Frame &f, float x) {
-                return Vertex{f.at(x, 0), f.up(), vec3(.067, .074, .081), 1};
+                return Vertex{f.at(x, 0), f.up(), {x, f.s, f.kind == 'Q' ? 1.f : 0.f}, 1};
             };
-            for (int j = -6; j < 6; j++) {
-                float l = j / 6.f, r = (j + 1) / 6.f;
+            int steps = c.kind == 'Q' ? 12 : 1;
+            for (int j = 0; j < steps; j++) {
+                float l = 2.f * j / steps - 1, r = 2.f * (j + 1) / steps - 1;
                 auto p0 = point(a, l * prevWidth), p1 = point(a, r * prevWidth), p2 = point(c, r * width),
                      p3 = point(c, l * width);
                 b.mesh.insert(b.mesh.end(), {p0, p1, p2, p0, p2, p3});
             }
-        } else
-            b.quad(a.at(-prevWidth, 0), a.at(prevWidth, 0), c.at(width, 0), c.at(-width, 0),
-                   vec3(.067, .074, .081), 1);
-        if (a.p.y > .05f || c.p.y > .05f)
+        }
+        if (a.p.y > .05f || c.p.y > .05f) {
             b.quad(a.at(-prevWidth, -.48), a.at(prevWidth, -.48), c.at(width, -.48), c.at(-width, -.48),
-                   vec3(.14, .16, .17));
-        if (!loose && c.kind != 'Q' && int(a.s / 4) % 3 == 1)
-            strip(-.07, .021, .07, .021, white);
+                   vec3(.16, .18, .2), 10);
+            if (!followsTerrain(c.kind)) {
+                for (float x : {-4.f, -1.5f, 1.5f, 4.f}) {
+                    strip(x, -.48f, x, -1.03f, vec3(.076, .093, .117));
+                    strip(x - .16f, -1.03f, x + .16f, -1.03f, metal);
+                }
+                if (int(a.s / 5) != int(c.s / 5))
+                    b.box(a, {0, -.74, 0}, {11.92, .48, .19}, vec3(.084, .1, .124));
+            }
+        }
         for (float d : {-1.f, 1.f}) {
             if (loose) {
                 if (c.kind == 'D') {
@@ -499,10 +559,21 @@ Mesh world(const Course &track) {
                 continue;
             }
             strip(d * 5, .018, d * 5.15f, .018, white);
-            b.quad(a.at(d * (prevWidth - .68f), .035), a.at(d * prevWidth, .06), c.at(d * width, .06),
-                   c.at(d * (width - .68f), .035), int(a.s / 3) % 2 ? white : red);
+            auto curb = [&](const Frame &f, float span, float edge) {
+                return Vertex{f.at(d * (span - .68f + edge * .68f), .028f + .05f * edge),
+                              f.up(), {edge, f.s, 0}, 16};
+            };
+            auto l = curb(a, prevWidth, 0), r = curb(a, prevWidth, 1);
+            auto L = curb(c, width, 0), R = curb(c, width, 1);
+            b.mesh.insert(b.mesh.end(), {l, r, R, l, R, L});
             b.quad(a.at(d * prevWidth, .06), a.at(d * prevWidth, -.48), c.at(d * width, -.48),
                    c.at(d * width, .06), metal);
+            if (a.p.y > 1 && c.p.y > 1 && !followsTerrain(c.kind)) {
+                strip(d * 5.86f, -.49f, d * 5.86f, -.94f, vec3(.085, .105, .13));
+                strip(d * 6, -.77f, d * 6, -.87f, vec3(.93, .29, .038));
+                if (int(a.s / 6) != int(c.s / 6))
+                    b.box(a, {d * 5.94f, -.56, 0}, {.16, .95, .16}, metal);
+            }
             if (guarded(c.kind)) {
                 float inner = d * 5.76f, outer = d * 6;
                 strip(inner, .48f, inner, .91f, metal, 4);
@@ -554,16 +625,29 @@ Mesh world(const Course &track) {
         for (size_t j = 0; j < flat.mesh.size(); j += 3)
             b.drape(track, flat.mesh[j], flat.mesh[j + 1], flat.mesh[j + 2]);
     }
-    for (auto &post : track.supports)
-        b.box(post.frame, vec3(0), post.half * 2.f, metal);
+    for (auto &post : track.supports) {
+        b.box(post.frame, vec3(0), post.half * 2.f, vec3(.32), 10);
+        b.box(post.frame, {0, post.half.y - .37f, 0}, {1.34, .63, 1.48}, metal);
+        b.box(post.frame, {0, post.half.y - .92f, 0}, {.86, .29, 1.22}, {.86, .32, .048});
+    }
     int gates = track.path.empty() || track.path.front().kind != 'A' ? 0 : track.closed ? 1 : 2;
     for (int i = 0; i < gates; i++) {
         Frame a = i ? track.sample(track.length()) : track.path.front();
         if (track.sculpted && followsTerrain(a.kind))
             track.alignToGround(a);
         for (float d : {-1.f, 1.f}) {
-            b.box(a, {d * 6.5f, 3, 0}, {.55, 8, .65}, black);
-            b.box(a, {d * 6.19f, 3, 0}, {.09, 5, .33}, red, 5);
+            for (float z : {-.33f, .33f})
+                b.box(a, {d * 6.5f, 3, z}, {.23, 8, .19}, metal);
+            for (int j = 0; j < 8; ++j) {
+                float z = j % 2 ? .33f : -.33f;
+                b.beam(a.at(d * 6.5f, j * .8f, z), a.at(d * 6.5f, (j + 1) * .8f, -z), .112, metal);
+            }
+            b.box(a, {d * 6.5f, .54, 0}, {.66, 1.38, 1.02}, black);
+            for (int j = 0; j < 3; ++j)
+                b.box(a, {d * 6.5f, .43f + j * .27f, 0}, {.69, .12, 1.04}, {1, .32, .045});
+            b.box(a, {d * 6.36f, 4.12, 0}, {.26, 2.06, .84}, black);
+            for (int j = 0; j < 5; ++j)
+                b.box(a, {d * 6.215f, 3.42f + j * .35f, 0}, {.05, .21, .58}, {.06, .97, .48}, 5);
         }
         b.box(a, {0, 6.6, 0}, {13.6, 1.1, .6}, black);
         for (int j = 0; j < 24; j++)
@@ -576,42 +660,60 @@ Mesh world(const Course &track) {
     return std::move(b.mesh);
 }
 
+void contactShadow(Mesh &mesh, const Frame &car) {
+    for (int i : {0, 1, 2, 2, 1, 3}) {
+        float x = i & 1 ? 1 : -1, z = i & 2 ? 1 : -1;
+        mesh.push_back({car.at(x * 1.68f, .04f, z * 2.78f), {x, z, 0}, {}, 17});
+    }
+}
+
 void vehicle(Builder &b, Frame a, float travel, bool braking, vec3 paint = {.92, .122, .014}) {
     vec3 glass(.012, .031, .042);
     struct Slice {
         float z, w, shoulder, roof, top;
     };
-    Slice profile[] = {{-2.22, .91, .77, .81, .8}, {-2.03, 1.02, .86, .84, .89}, {-1.4, 1.04, .91, .79, .98},
-                       {-.63, 1, .86, .7, 1.29},   {.16, .99, .84, .7, 1.32},    {1.07, 1.02, .82, .83, .84},
+    Slice profile[] = {{-2.22, .91, .77, .81, .8}, {-2.03, 1.02, .86, .78, .89}, {-1.4, 1.06, .94, .68, 1.01},
+                       {-.63, 1, .86, .62, 1.29},   {.16, .99, .84, .63, 1.32},    {1.07, 1.02, .82, .83, .84},
                        {1.58, 1, .78, .82, .75},   {2.09, .93, .56, .78, .57},   {2.22, .82, .44, .69, .46}};
     auto ring = [&](Slice s, float d) {
         auto p = [&](float x, float y) { return a.at(d * x, y, s.z); };
-        return std::vector<vec3>{p(0, .16),
+        return std::array<vec3, 7>{p(0, .16),
                                  p(s.w - .11f, .16),
                                  p(s.w, .33),
                                  p(s.w, s.shoulder - .077f),
                                  p(s.w - .08f, s.shoulder),
                                  p(s.roof, s.top),
-                                 p(0, s.top + .027f)};
+                                 p(0, s.top + .046f)};
     };
     for (float d : {-1.f, 1.f}) {
-        auto last = ring(profile[0], d);
+        std::array<std::array<vec3, 7>, 9> shell;
+        for (int i = 0; i < 9; ++i)
+            shell[i] = ring(profile[i], d);
+        auto surface = [&](int i, int j, vec3 tint, float mat) {
+            vec3 along = shell[std::min(i + 1, 8)][j] - shell[std::max(i - 1, 0)][j];
+            vec3 across = shell[i][std::min(j + 1, 6)] - shell[i][std::max(0, j - 1)];
+            if (j == 6)
+                across = -d * a.r;
+            return Vertex{shell[i][j], normalize(cross(across, along)) * d, tint, mat};
+        };
         for (int i = 1; i < 9; i++) {
-            auto next = ring(profile[i], d);
             for (int j = 0; j < 6; j++) {
                 bool window = (j == 4 && i >= 3 && i <= 5) || (j == 5 && (i == 3 || i == 5));
-                b.quad(last[j], last[j + 1], next[j + 1], next[j],
-                       window  ? glass
-                       : j < 1 ? black
-                               : paint,
-                       window ? 4 : 3);
+                vec3 color = window ? glass : j < 1 ? black : paint;
+                float mat = window ? 4 : 3;
+                auto l = surface(i - 1, j, color, mat), r = surface(i - 1, j + 1, color, mat);
+                auto L = surface(i, j, color, mat), R = surface(i, j + 1, color, mat);
+                b.mesh.insert(b.mesh.end(), {l, r, R, l, R, L});
                 if (i == 1 || i == 8) {
-                    auto &end = i == 1 ? last : next;
+                    auto &end = shell[i == 1 ? 0 : 8];
                     b.tri(end[j], end[j + 1], a.at(.32f * d, .38f, i == 1 ? -2.22f : 2.22f), paint, 3);
                 }
             }
-            last = next;
         }
+        b.beam(shell[2][5], shell[3][5], .048, paint);
+        b.beam(shell[3][5], shell[4][5], .043, paint);
+        b.beam(shell[4][5], shell[5][5], .052, paint);
+        b.beam(shell[3][4], shell[3][5], .065, black);
         for (float z : {-1.39f, 1.39f}) {
             auto wheel = [&](int i, float r, float x) {
                 float theta = i * piF / 16 - travel / .363f;
@@ -625,31 +727,54 @@ void vehicle(Builder &b, Frame a, float travel, bool braking, vec3 paint = {.92,
                 band(.363, 1.035, .331, 1.067, black);
                 band(.331, 1.067, .264, 1.067, black);
                 band(.264, 1.067, .24, 1.069, metal);
-                band(.24, 1.069, .065, 1.071, i % 4 ? black : metal);
-                b.tri(wheel(i, .065, 1.071), wheel(i + 1, .065, 1.071), wheel(i, 0, 1.071), metal);
+                band(.24, 1.069, .065, 1.071, i % 4 ? vec3(.039,.047,.054) : metal);
+                b.tri(wheel(i, .065, 1.071), wheel(i + 1, .065, 1.071), wheel(i, 0, 1.071), paint);
             }
         }
         b.box(a, {d * 1.08f, .91, .56}, {.28, .12, .23}, black, 3);
-        b.box(a, {d * .63f, .91, -1.99}, {.053, .24, .17}, black);
-        b.box(a, {d * .96f, 1.02, -2}, {.034, .14, .37}, black);
-        b.box(a, {d * .63f, .65, -2.257}, {.54, .105, .041}, {braking ? 3.f : .59f, .002, .001}, 5);
+        b.beam(a.at(d * .61f, .82, -1.92), a.at(d * .68f, 1.07, -2.11), .064, black);
+        b.box(a, {d * .99f, 1.065, -2.08}, {.034, .16, .39}, paint, 3);
+        b.box(a, {d * .66f, .642, -2.252}, {.5, .16, .038}, {.085, .002, .002}, 4);
+        vec3 lamp = braking ? vec3(3, .092, .012) : vec3(.52, .006, .001);
+        for (int j = 0; j < 9; ++j) {
+            float x = .446f + j * .052f;
+            b.box(a, {d * x, .686f + .004f * j, -2.277}, {.044, .028, .022}, lamp, 5);
+            b.box(a, {d * x, .595f + .005f * j, -2.277}, {.044, .022, .022}, lamp, 5);
+        }
+        b.box(a, {d * .882f, .674, -2.277}, {.025, .097, .023}, lamp, 5);
         b.box(a, {d * .71f, .515, 2.102}, {.33, .051, .06}, white, 5);
-        b.box(a, {d * .69f, .28, -2.255}, {.26, .13, .11}, metal);
-        b.box(a, {d * .69f, .28, -2.315}, {.22, .09, .01}, black);
+        for (float x : {.63f, .803f}) {
+            auto pipe = [&](int i, float radius, float z) {
+                float angle = piF * i / 8;
+                return a.at(d * x + radius * cos(angle), .285f + radius * sin(angle), z);
+            };
+            for (int j = 0; j < 16; ++j) {
+                b.quad(pipe(j, .083, -2.23), pipe(j + 1, .083, -2.23), pipe(j + 1, .083, -2.31),
+                       pipe(j, .083, -2.31), metal, 3);
+                b.quad(pipe(j, .083, -2.31), pipe(j + 1, .083, -2.31), pipe(j + 1, .064, -2.31),
+                       pipe(j, .064, -2.31), metal);
+            }
+        }
+        b.box(a, {d * .71f, .438, -2.231}, {.34, .078, .036}, black);
+        for (int j = 0; j < 6; ++j)
+            b.box(a, {d * (.574f + j * .054f), .438, -2.254}, {.012, .069, .017}, metal);
         b.box(a, {d * 1.01f, .2, 0}, {.09, .11, 2.22}, black);
     }
-    b.box(a, {0, 1.03, -2}, {1.94, .053, .29}, black, 3);
+    b.box(a, {0, 1.066, -2.08}, {1.98, .039, .32}, black, 3);
+    b.box(a, {0, 1.086, -2.229}, {1.93, .048, .027}, black);
     b.box(a, {0, .48, -2.217}, {.73, .64, .008}, paint, 3);
     b.box(a, {0, .422, -2.23}, {.5, .145, .027}, black);
     for (int i = -1; i <= 1; i++)
         b.box(a, {i * .077f, .424, -2.25}, {.047, .069, .014}, white);
     b.box(a, {0, .65, -2.23}, {1.85, .19, .041}, black);
-    b.box(a, {0, .66, -2.257}, {.82, .029, .02}, red, 5);
-    b.box(a, {0, .255, -2.22}, {1.85, .19, .05}, black);
+    b.box(a, {0, .684, -2.257}, {.82, .017, .02}, red, 5);
+    if (braking)
+        b.box(a, {0, 1.049, -2.25}, {.67, .035, .02}, {2, .025, .005}, 5);
+    b.box(a, {0, .255, -2.22}, {1.85, .23, .075}, black);
     for (int i = -3; i <= 3; i++)
-        b.box(a, {i * .145f, .193, -2.22}, {.027, .16, .19}, black);
-    for (int i = 0; i < 5; i++)
-        b.box(a, {0, .949f + i * .028f, -1.89f + i * .12f}, {1.27, .039, .08}, black);
+        b.box(a, {i * .145f, .193, -2.22}, {.018, .16, .24}, vec3(.044, .047, .055));
+    for (int i = 0; i < 6; i++)
+        b.box(a, {0, .957f + i * .021f, -1.96f + i * .105f}, {1.19, .025, .076}, black);
 }
 
 void crashEffects(Builder &b, const Race &race) {

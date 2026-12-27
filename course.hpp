@@ -368,8 +368,9 @@ struct Course {
             for (int j = -130; j <= 130; j++) {
                 vec2 q = vec2(i, j) * spacing;
                 float d = glm::length(max(abs(q) - vec2(half.x, half.z), vec2(0)));
-                float h = 164 + 119 * simplex(q * .005f) + 39 * simplex(q * .017f) + 13 * simplex(q * .041f) +
-                          6 * simplex(q * .12f);
+                float ridge = 1 - abs(simplex(q * .0023f));
+                float h = 87 + 166 * ridge * ridge + 64 * simplex(q * .0015f + 17.f) +
+                          31 * simplex(q * .008f) + 9 * simplex(q * .022f);
                 vec2 world = q + vec2(center.x, center.z);
                 ivec2 cell = round(world / tileSize) + vec2(gridSize / 2);
                 vec2 offset = world - (vec2(cell) - vec2(gridSize / 2)) * tileSize;

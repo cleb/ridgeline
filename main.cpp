@@ -3,6 +3,7 @@
 #include "workshop.hpp"
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
+#include <cstdio>
 #include <filesystem>
 #include <iostream>
 
@@ -643,15 +644,21 @@ int test() {
 
 void style() {
     auto &s = ui::GetStyle();
-    s.WindowRounding = 10;
-    s.FrameRounding = 5;
+    s.WindowRounding = 8;
+    s.FrameRounding = 4;
     s.WindowPadding = {18, 15};
     s.FramePadding = {10, 7};
-    s.WindowBorderSize = 0;
+    s.WindowBorderSize = 1;
     s.FontSizeBase = 16;
-    s.Colors[ImGuiCol_WindowBg] = {.028, .052, .076, .91};
-    s.Colors[ImGuiCol_Button] = {.12, .2, .26, 1};
+    s.Colors[ImGuiCol_WindowBg] = {.022, .047, .073, .91};
+    s.Colors[ImGuiCol_Border] = {.57, .76, .84, .24};
+    s.Colors[ImGuiCol_FrameBg] = {.12, .19, .24, 1};
+    s.Colors[ImGuiCol_FrameBgHovered] = {.14, .34, .36, 1};
+    s.Colors[ImGuiCol_CheckMark] = {.28, 1, .81, 1};
+    s.Colors[ImGuiCol_SliderGrab] = {.21, .9, .74, 1};
+    s.Colors[ImGuiCol_Button] = {.115, .18, .23, 1};
     s.Colors[ImGuiCol_ButtonHovered] = {.21, .36, .43, 1};
+    s.Colors[ImGuiCol_ButtonActive] = {.04, .48, .42, 1};
     s.Colors[ImGuiCol_Header] = {.05, .41, .4, 1};
     s.Colors[ImGuiCol_PlotHistogram] = {.19, .96, .78, 1};
     const char *font = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
@@ -659,6 +666,38 @@ void style() {
         ui::GetIO().Fonts->AddFontFromFileTTF(font, 16);
 }
 const ImVec4 mint(.28, 1, .81, 1);
+void speedometer(const Race &race, float w, float h) {
+    auto draw = ui::GetBackgroundDrawList();
+    float scale = std::min(1.f, std::min(w / 1050, h / 640));
+    ImVec2 center(w - 112 * scale, h - 105 * scale);
+    auto dial = [&](float fraction, float radius) {
+        float angle = piF * (.78f + 1.44f * fraction);
+        return ImVec2(center.x + radius * scale * cos(angle), center.y + radius * scale * sin(angle));
+    };
+    draw->AddCircleFilled(center, 92 * scale, IM_COL32(6, 13, 21, 222), 96);
+    draw->AddCircle(center, 92 * scale, IM_COL32(179, 214, 230, 90), 96, 1.5f);
+    float speed = clamp(race.v * 3.6f / 240, 0.f, 1.f);
+    for (int i = 0; i <= 60; ++i) {
+        float t = i / 60.f;
+        ImU32 color = t > .83f ? IM_COL32(255, 113, 55, 255) : IM_COL32(77, 255, 210, 255);
+        if (t > speed)
+            color = i % 5 ? IM_COL32(91, 118, 135, 150) : IM_COL32(189, 213, 227, 230);
+        draw->AddLine(dial(t, i % 5 ? 74 : 65), dial(t, 83), color, scale * (i % 5 ? 2 : 3));
+    }
+    draw->AddTriangleFilled(dial(speed, 77), dial(speed - .018f, 57), dial(speed + .018f, 57),
+                            IM_COL32(255, 128, 54, 255));
+    auto label = [&](const char *text, float offset, float size, ImU32 color) {
+        ui::PushFont(nullptr, size * scale);
+        auto extent = ui::CalcTextSize(text);
+        draw->AddText({center.x - extent.x / 2, center.y + offset * scale - extent.y / 2}, color, text);
+        ui::PopFont();
+    };
+    char digits[12];
+    std::snprintf(digits, sizeof(digits), "%d", int(race.v * 3.6f));
+    label(digits, -5, 48, IM_COL32_WHITE);
+    label("KM/H", 26, 14, IM_COL32(181, 206, 222, 255));
+    label(race.gear < 0 ? "R" : "D", 58, 23, IM_COL32(77, 255, 210, 255));
+}
 void panel(const char *id, float x, float y, float px = 0, float py = 0) {
     ui::SetNextWindowPos({x, y}, ImGuiCond_Always, {px, py});
     ui::Begin(id, nullptr,
@@ -668,8 +707,16 @@ void panel(const char *id, float x, float y, float px = 0, float py = 0) {
 void hud(const Course &c, const Race &r, const Opponent &opponent, float best, bool pause) {
     auto [w, h] = ui::GetIO().DisplaySize;
     panel("time", 22, 22);
-    ui::TextColored(mint, "R I D G E L I N E   /   %s", c.closed ? "CIRCUIT" : "SPRINT");
-    ui::PushFont(nullptr, 29);
+    auto pos = ui::GetCursorScreenPos();
+    for (int i = 0; i < 3; ++i) {
+        float x = pos.x + 2 + 7 * i;
+        ui::GetWindowDrawList()->AddLine({x, pos.y + 15}, {x + 6, pos.y + 2},
+                                         IM_COL32(73, 255, 207, 125 + i * 65), 4);
+    }
+    ui::Indent(31);
+    ui::TextColored(mint, "RIDGELINE    /    %s", c.closed ? "CIRCUIT" : "SPRINT");
+    ui::Unindent(31);
+    ui::PushFont(nullptr, 34);
     ui::Text("%02d:%05.2f", int(r.time) / 60, std::fmod(r.time, 60.f));
     ui::PopFont();
     if (r.time < r.missedFinishUntil)
@@ -712,14 +759,7 @@ void hud(const Course &c, const Race &r, const Opponent &opponent, float best, b
             ui::TextUnformatted(r.time ? "O  Change rival and restart" : "O  Cycle opponents");
         ui::End();
     }
-    panel("speed", w - 22, h - 22, 1, 1);
-    ui::PushFont(nullptr, 44);
-    ui::Text("%s%03d", r.gear < 0 ? "R  " : "", int(r.v * 3.6f));
-    ui::PopFont();
-    ui::SameLine();
-    ui::TextColored(mint, "KM/H");
-    ui::ProgressBar(r.v / 66, {152, 5}, "");
-    ui::End();
+    speedometer(r, w, h);
     panel("keys", 22, h - 22, 0, 1);
     ui::TextColored(mint, "TAB  Workshop     C  Camera     R  Retry     P  Pause");
     if (opponent.collided)
@@ -886,6 +926,8 @@ int main(int argc, char **argv) try {
                 dust.update(std::min(.1f, ui::GetIO().DeltaTime), a, dirt ? race.v : 0);
             }
             particles = dust.draw(eye, target, up);
+            if (!race.jumping && (race.state == State::Driving || race.state == State::Finished))
+                contactShadow(particles, a);
             if (race.state == State::Crashed)
                 crashEffects(dynamic, race);
             if (race.state == State::Splash)
@@ -894,6 +936,8 @@ int main(int argc, char **argv) try {
                 const Race &other = opponent.car;
                 Frame rival = other.pose(c);
                 if (opponent.collided || distance(eye, rival.p) > 3) {
+                    if (!other.jumping && (other.state == State::Driving || other.state == State::Finished))
+                        contactShadow(particles, rival);
                     Builder model;
                     vehicle(model, rival, other.travel, other.braking, opponent.driver->paint);
                     if (other.state == State::Crashed)

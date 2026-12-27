@@ -296,15 +296,20 @@ struct Workshop {
             restore(redo, undo);
         ui::SetNextWindowPos({0, 0});
         ui::SetNextWindowSize({sidebar, h});
+        ui::SetNextWindowBgAlpha(.97f);
         ui::Begin("Workshop", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove);
         const ImVec4 accent(.26f, .95f, .78f, 1);
-        ui::TextColored(accent, "R I D G E L I N E   /   MAP LAB");
+        ui::PushFont(nullptr, 20);
+        ui::TextColored(accent, "RIDGELINE    /    MAP LAB");
+        ui::PopFont();
         Route route = map.trace();
         ui::Text("%s   /   %d connected   /   %d total", route.closed ? "Circuit" : "Sprint", route.connected,
                  int(route.legs.size()));
         ui::BeginDisabled(!route.connected);
+        ui::PushStyleColor(ImGuiCol_Button, ImVec4(.02f, .42f, .36f, 1));
         if (ui::Button("Drive   /   TAB", {143, 32}))
             edit = false;
+        ui::PopStyleColor();
         ui::EndDisabled();
         ui::SameLine();
         bool fit = ui::Button("Fit map   /   F", {143, 32}) || ui::IsKeyPressed(ImGuiKey_F);
@@ -353,6 +358,18 @@ struct Workshop {
                 ui::PushStyleColor(ImGuiCol_Button, ImVec4(.035f, .47f, .41f, 1));
             if (ui::Button(name, {92, 24}))
                 brush.kind = code;
+            ImU32 stripe = IM_COL32(112, 149, 169, 255);
+            if (code == 'D' || code == 'd' || code == 'E')
+                stripe = IM_COL32(213, 148, 90, 255);
+            else if (code == 'I' || code == 'i' || code == 'W')
+                stripe = IM_COL32(109, 202, 255, 255);
+            else if (code == 'F')
+                stripe = IM_COL32(116, 195, 97, 255);
+            else if (std::string_view("OHUQJjPVZ").find(code) != std::string_view::npos)
+                stripe = IM_COL32(255, 130, 60, 255);
+            auto p = ui::GetItemRectMin();
+            ui::GetWindowDrawList()->AddRectFilled({p.x + 2, p.y + 5}, {p.x + 5, p.y + 19},
+                                                   active ? IM_COL32_WHITE : stripe, 1);
             if (active)
                 ui::PopStyleColor();
         }

@@ -24,6 +24,7 @@ course and driving simulation checks without opening a window.
 | S / Down | Reverse (up to 36 km/h) or brake while moving forward |
 | A, D / Left, Right | Steer |
 | C | Toggle chase and hood view |
+| O | Cycle opponents before starting, while paused, or at the finish |
 | R / P | Restart / pause |
 | Tab | Switch between workshop and driving (resets the run) |
 | Esc | Quit |
@@ -31,6 +32,14 @@ course and driving simulation checks without opening a window.
 Press the opposite direction to brake. Keep holding it to change direction
 after stopping. Hold both to brake without shifting. The speedometer shows
 **R** in reverse.
+
+**Racing a rival:** Solo is the default. Press **O** to cycle through Pip
+(cautious rookie), Juno (fastest on straights, prone to mistakes), Vale
+(strongest in corners), and back to solo. Both cars start on your first
+throttle input. The rival steers, brakes and takes jumps under the same
+physics as you, but the two cars can pass through each other. A rival who
+crashes is out; you still need to finish. **R** retries with the same rival.
+Changing rivals while paused or at the finish resets the run.
 
 Keep accelerating through loops. Steer slightly right on the climb and left
 on the descent, then straighten out as the exit bends back to the grid.

@@ -417,12 +417,13 @@ Mesh world(const Course &track) {
     for (auto &bore : track.tunnels)
         tunnel(b, bore);
     water(b, track.water);
+    for (auto &roof : track.roofs)
+        b.box(roof.base, roof.center, roof.size, roof.base.kind == 'Y' ? red : white);
     for (auto &[a, k] : track.props) {
         if (k == 'F') {
             tree(a.p);
         } else if (k == 'Y') {
             b.box(a, {0, 4, 0}, {16, 8, 16}, white);
-            b.box(a, {0, 8, 0}, {18, .75, 18}, red);
             b.box(a, {0, 3, -8}, {12, 5, .2}, black);
             b.box(a, {0, 6.6, -8}, {12, 1, .3}, metal, 4);
         } else if (k == 'G') {
@@ -431,7 +432,6 @@ Mesh world(const Course &track) {
             }
             for (float x : {-15.f, 15.f})
                 b.box(a, {x, 6, 6}, {.5, 12, .5}, metal);
-            b.box(a, {0, 12, 0}, {34, .6, 16}, white);
         } else if (k == 'M') {
             b.box(a, {0, 22, 0}, {2, 44, 2}, white);
             for (int i = 0; i < 3; i++) {
@@ -576,8 +576,8 @@ Mesh world(const Course &track) {
     return std::move(b.mesh);
 }
 
-void vehicle(Builder &b, Frame a, float travel, bool braking) {
-    vec3 paint(.92, .122, .014), glass(.012, .031, .042);
+void vehicle(Builder &b, Frame a, float travel, bool braking, vec3 paint = {.92, .122, .014}) {
+    vec3 glass(.012, .031, .042);
     struct Slice {
         float z, w, shoulder, roof, top;
     };

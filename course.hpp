@@ -54,8 +54,15 @@ struct Tunnel {
         return mix(turf, 10.5f + (peak - 10.5f + rock) * rise, cover);
     }
     float surface(float x, float z) const {
-        if (abs(z) <= length)
-            return roof(x, z);
+        if (abs(z) <= length) {
+            // Match the 3 x 4 metre triangles of the rendered embankment. Sampling
+            // the rock noise between vertices creates invisible bumps and walls.
+            float left = floor(x / 3) * 3, back = floor(z / 4) * 4;
+            float u = (x - left) / 3, v = (z - back) / 4;
+            float edge = u > v ? roof(left + 3, back) : roof(left, back + 4);
+            return roof(left, back) * (1 - std::max(u, v)) + edge * abs(u - v) +
+                   roof(left + 3, back + 4) * std::min(u, v);
+        }
         float apron = 10 * smoothstep(10.f, 25.f, abs(x));
         if (apron <= 0)
             return turf;
@@ -66,8 +73,19 @@ struct Course {
     struct RoadBlock {
         Frame frame;
         vec3 half;
+        size_t deckStrip = 0;
     };
     std::vector<RoadBlock> blocks, supports;
+    struct Roof {
+        Frame base;
+        vec3 center, size;
+        float top() const { return base.p.y + center.y + size.y * .5f; }
+        bool contains(vec3 p) const {
+            vec3 d = p - base.p;
+            return abs(dot(d, base.r)) <= size.x * .5f && abs(dot(d, base.f)) <= size.z * .5f;
+        }
+    };
+    std::vector<Roof> roofs;
     std::vector<Frame> path;
     std::vector<int> ends;
     std::vector<vec2> spans;
@@ -104,6 +122,7 @@ struct Course {
             if (t.road() || t.kind == '.')
                 continue;
             Frame prop = Frame{}.turned(t.dir * piF / 2);
+            prop.kind = t.kind;
             prop.p = Layout::center(Layout::cell(i));
             if (t.kind == 'W') {
                 water.add(layout, Layout::cell(i), reflectors);
@@ -402,6 +421,12 @@ struct Course {
         }
     }
     void buildBlocks() {
+        for (auto &[prop, kind] : props) {
+            if (kind == 'Y')
+                roofs.push_back({prop, {0, 8, 0}, {18, .75f, 18}});
+            if (kind == 'G')
+                roofs.push_back({prop, {0, 12, 0}, {34, .6f, 16}});
+        }
         for (size_t i = 1; i < path.size(); ++i) {
             const Frame &a = path[i - 1], &b = path[i];
             if (!b.hasDeck() || followsTerrain(b.kind))
@@ -411,7 +436,7 @@ struct Course {
             auto block = [&](float x, float y, float width, float height) {
                 Frame axis = mid;
                 axis.p = mid.at(x, y);
-                blocks.push_back({axis, {width, height, halfLength}});
+                blocks.push_back({axis, {width, height, halfLength}, y < 0 ? i : 0});
             };
             // Banked turns meet the grass on the inside; only the outer wall is a barrier.
             if (b.kind != 'B' && (a.p.y > .05f || b.p.y > .05f))
@@ -434,7 +459,7 @@ struct Course {
                     post.p = a.at(d * 4, -.4f);
                     float height = post.p.y + 1.4f - std::min(0.f, ground(post.p) - turf);
                     post.p.y -= height * .5f;
-                    supports.push_back({post, {.395f, height * .5f, .575f}});
+                    supports.push_back({post, {.395f, height * .5f, .575f}, i});
                 }
             }
         }
@@ -453,6 +478,14 @@ struct Course {
             vec3 delta = car.p - f.p;
             if (abs(delta.x) > block.half.z + 12 || abs(delta.z) > block.half.z + 12)
                 return false;
+            // The deck shields its supports. A pitched chassis can overlap their
+            // bounding boxes while its wheels are still above the local deck plane.
+            if (block.deckStrip) {
+                const auto &a = path[block.deckStrip - 1], &b = path[block.deckStrip];
+                vec3 normal = cross(a.r, b.p - a.p);
+                if (normal.y > 0 && dot(car.p - a.p, normal) >= -.1f * normal.y)
+                    return false;
+            }
             auto extent = [&](vec3 axis) {
                 return 1.95f * abs(dot(axis, car.f)) + abs(dot(axis, car.r)) + .4f * abs(axis.y);
             };
@@ -553,6 +586,7 @@ struct Race {
     quat initialRotation{1, 0, 0, 0};
     float elapsed = 0, side = 0, slip = 0;
     bool grass = false, jumping = false;
+    int roof = -1;
     float gear = 1;
     bool braking = false;
     int span = 0;
@@ -582,6 +616,7 @@ struct Race {
     }
 
     void launch(Frame car, vec3 direction) {
+        roof = -1;
         body = car;
         velocity = direction * v;
         launchTravel = travel;
@@ -635,6 +670,24 @@ struct Race {
         body.f = normalize(mix(body.f, tangent, 1 - exp(-3.f * dt)));
         body.r = normalize(body.r - body.f * dot(body.r, body.f));
 
+        for (int i = 0; i < int(track.roofs.size()); ++i) {
+            auto &building = track.roofs[i];
+            if (!building.contains(body.p) || body.p.y > building.top())
+                continue;
+            if (before.y < building.top()) {
+                jumping = false;
+                return crash(body, 1);
+            }
+            Frame surface;
+            surface.p = body.p;
+            surface.p.y = building.top();
+            land(surface);
+            if (state == State::Driving) {
+                roof = i;
+                grass = true;
+            }
+            return;
+        }
         int section = 0;
         for (size_t i = 1; i < track.path.size(); ++i) {
             const Frame &a = track.path[i - 1], &b = track.path[i];
@@ -839,8 +892,20 @@ struct Race {
         vec3 before = body.p;
         vec3 motion = body.turned(-slip).f * gear;
         vec3 next = before + motion * (v * dt);
+        if (roof >= 0) {
+            if (track.roofs[roof].contains(next)) {
+                body.p = next;
+                return;
+            }
+            launch(body, motion);
+            return fly(track, dt);
+        }
         next.y = track.ground(next);
-        if (track.sculpted && !terrainContact(track, body, next, dt))
+        if (before.y - next.y > 1.f) {
+            launch(body, motion);
+            return fly(track, dt);
+        }
+        if ((track.sculpted || !track.tunnels.empty()) && !terrainContact(track, body, next, dt))
             return fly(track, dt);
         body.p = next;
         if (track.water.depth(body.p) > 0)
@@ -880,7 +945,11 @@ struct Race {
             grass = false;
         } else {
             vec3 forward = normalize(vec3(body.f.x, 0, body.f.z));
-            float incline = (track.ground(body.p + forward) - track.ground(body.p - forward)) * .5f;
+            float front = track.ground(body.p + forward), rear = track.ground(body.p - forward);
+            // A vertical portal face isn't a slope: use the tangent on this side of the lip.
+            float incline = abs(front - body.p.y) > 1 ? body.p.y - rear
+                            : abs(rear - body.p.y) > 1 ? front - body.p.y
+                                                      : (front - rear) * .5f;
             body.f = normalize(forward + Y * incline);
             body.r = normalize(cross(body.f, Y));
         }

@@ -1,4 +1,5 @@
 #include "scenery.hpp"
+#include "opponent.hpp"
 #include "workshop.hpp"
 #include <backends/imgui_impl_glfw.h>
 #include <backends/imgui_impl_vulkan.h>
@@ -52,6 +53,21 @@ int test() {
     }
     if (race.state != State::Finished || race.time > 60)
         return 7;
+    Opponent rival;
+    float priorTime = 120;
+    for (Driver driver : drivers) {
+        driver.mistakeChance = 0;
+        rival.reset(&driver, 1);
+        for (int i = 0; i < 12000 && rival.car.state == State::Driving; ++i)
+            rival.step(c, 1.f / 120);
+        if (rival.car.state != State::Finished || rival.car.time >= priorTime)
+            return 79;
+        priorTime = rival.car.time;
+    }
+    rival.reset(nullptr, 1);
+    rival.step(c, 1.f / 120);
+    if (rival.car.time || rival.retired)
+        return 80;
     Race shortcut;
     shortcut.grass = true;
     shortcut.body = c.sample(c.length() - 8);
@@ -220,6 +236,39 @@ int test() {
     auto underneath = approach(bridge, 1, 40);
     if (underneath.state != State::Driving || underneath.body.p.x > -6)
         return 42;
+    Layout ridge = straightMap;
+    ridge.put({8, 7}, {'H', 0});
+    ridge.put({8, 6}, {'S', 0});
+    Course raisedCrest(ridge);
+    for (float offset : {-4.f, 0.f, 4.f}) {
+        Race pass;
+        pass.x = offset;
+        for (int i = 0; i < 3000 && pass.state == State::Driving; ++i)
+            pass.step(raisedCrest, 1.f / 120, pass.v < 32, pass.v > 33, 0);
+        if (pass.state != State::Finished)
+            return 75;
+    }
+    for (char kind : {'Y', 'G'}) {
+        Layout site;
+        site.put({8, 8}, {kind, 1});
+        Course building(site);
+        Race car;
+        car.jumping = true;
+        float height = kind == 'Y' ? 8.375f : 12.3f;
+        car.body.p.y = height + .05f;
+        car.velocity = {20, -7, 0};
+        car.body = car.body.turned(piF / 2);
+        car.v = length(car.velocity);
+        for (int i = 0; i < 30; ++i)
+            car.step(building, 1.f / 120, 1, 0, 0);
+        if (car.jumping || car.state != State::Driving || abs(car.body.p.y - height) > .01f ||
+            car.body.p.x < 4)
+            return 76;
+        for (int i = 0; i < 60 && !car.jumping; ++i)
+            car.step(building, 1.f / 120, 1, 0, 0);
+        if (!car.jumping || car.body.p.y < height - .1f || car.velocity.x < 15)
+            return 77;
+    }
     Race impact;
     impact.s = 300;
     impact.v = 38;
@@ -253,6 +302,29 @@ int test() {
     Course bore(loaded);
     if (bore.ground(Layout::center({8, 7})) < 46 || bore.sample(204).p.y != 0)
         return 21;
+    Layout mountain = straightMap;
+    mountain.put({8, 7}, {'T', 0, 2});
+    mountain.put({8, 6}, {'S', 0});
+    Course crossing(mountain);
+    for (float direction : {-1.f, 1.f}) {
+        Race car;
+        car.grass = true;
+        car.v = 18;
+        auto axis = crossing.tunnels.front().axis;
+        car.body = axis.turned(direction < 0 ? piF : 0);
+        car.body.p.y = crossing.ground(car.body.p);
+        bool clearedPortal = false;
+        for (int i = 0; i < 900 && car.grass && car.state == State::Driving; ++i) {
+            vec3 before = car.body.p;
+            car.step(crossing, 1.f / 120, 1, 0, 0);
+            if (distance(before, car.pose(crossing).p) > 1)
+                return 78;
+            if (car.jumping && dot(car.body.p - axis.p, axis.f) * direction > Tunnel::length)
+                clearedPortal = true;
+        }
+        if (!clearedPortal || car.grass || car.state != State::Driving)
+            return 78;
+    }
     std::string previous = "RG1:";
     for (auto t : terrain.tiles) {
         previous += t.kind;
@@ -533,6 +605,18 @@ int test() {
     }
     if (weave.state != State::Finished)
         return 35;
+    for (float risk : {0.f, 1.f}) {
+        Driver driver = drivers[1];
+        driver.mistakeChance = risk;
+        rival.reset(&driver, 1);
+        rival.car.s = rival.car.covered = rival.car.furthest = tileSize * 3;
+        rival.car.v = 18;
+        rival.car.x = 0;
+        for (int i = 0; i < 1500 && rival.car.state == State::Driving; ++i)
+            rival.step(testTrack, 1.f / 120);
+        if (risk ? rival.car.state != State::Crashed || !rival.retired : rival.car.state != State::Finished)
+            return 81;
+    }
     return 0;
 }
 
@@ -560,7 +644,7 @@ void panel(const char *id, float x, float y, float px = 0, float py = 0) {
               ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove |
                   ImGuiWindowFlags_NoSavedSettings);
 }
-void hud(const Course &c, const Race &r, float best, bool pause) {
+void hud(const Course &c, const Race &r, const Opponent &opponent, float best, bool pause) {
     auto [w, h] = ui::GetIO().DisplaySize;
     panel("time", 22, 22);
     ui::TextColored(mint, "R I D G E L I N E   /   %s", c.closed ? "CIRCUIT" : "SPRINT");
@@ -580,6 +664,33 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
     if (best > 0)
         ui::TextColored(mint, "Best   %.2f s", best);
     ui::End();
+    bool choosing = !r.time || pause || r.state == State::Finished;
+    if (choosing || opponent.driver) {
+        panel("opponent", w - 22, 22, 1, 0);
+        if (auto driver = opponent.driver) {
+            const Race &other = opponent.car;
+            vec3 color = mix(driver->paint, vec3(1), .4f);
+            ui::TextColored({color.r, color.g, color.b, 1}, "RIVAL   /   %s", driver->name);
+            if (other.state == State::Finished)
+                ui::Text("Finished   %.2f s", other.time);
+            else if (opponent.retired)
+                ui::TextUnformatted("Out of the race");
+            else if (choosing)
+                ui::Text("%s   /   %.0f km/h", driver->style, driver->maxSpeed * 3.6f);
+            else {
+                float gap = other.s - r.s;
+                if (abs(gap) < 1)
+                    ui::TextUnformatted("Side by side");
+                else
+                    ui::Text("You are %.0f m %s", abs(gap), gap > 0 ? "behind" : "ahead");
+                ui::ProgressBar(other.s / c.length(), {180, 5}, "");
+            }
+        } else
+            ui::TextColored(mint, "SOLO   /   Time trial");
+        if (choosing)
+            ui::TextUnformatted(r.time ? "O  Change rival and restart" : "O  Cycle opponents");
+        ui::End();
+    }
     panel("speed", w - 22, h - 22, 1, 1);
     ui::PushFont(nullptr, 44);
     ui::Text("%s%03d", r.gear < 0 ? "R  " : "", int(r.v * 3.6f));
@@ -605,9 +716,15 @@ void hud(const Course &c, const Race &r, float best, bool pause) {
         ui::PushFont(nullptr, 30);
         ui::TextColored(mint, "%s", r.state == State::Finished ? "Finish" : "Paused");
         ui::PopFont();
-        if (r.state == State::Finished)
+        if (r.state == State::Finished) {
+            if (opponent.driver) {
+                const Race &other = opponent.car;
+                bool won = other.state != State::Finished || r.time < other.time;
+                ui::TextColored(mint, "%s   /   vs %s", won ? "You win" : r.time == other.time ? "Tie" : "You lose",
+                                opponent.driver->name);
+            }
             ui::Text("%.2f seconds     R  Race again", r.time);
-        else
+        } else
             ui::TextUnformatted("P  Resume");
         ui::End();
     }
@@ -623,11 +740,22 @@ int main(int argc, char **argv) try {
     Course c(active);
     renderer.upload(world(c));
     Race race;
+    Opponent opponent;
+    size_t selection = 0;
+    std::mt19937 seeds(std::random_device{}());
     Dust dust;
     TireTrails trails;
     Meadow meadow;
     float best = 0, chasePitch = 0;
     bool edit = false, workshopScene = false, pause = false, hood = false;
+    auto restart = [&] {
+        race = {};
+        opponent.reset(selection ? &drivers[selection - 1] : nullptr, seeds());
+        chasePitch = 0;
+        dust = {};
+        trails = {};
+        pause = false;
+    };
     double prev = glfwGetTime();
     while (!glfwWindowShouldClose(window)) {
         glfwPollEvents();
@@ -653,11 +781,7 @@ int main(int argc, char **argv) try {
             else
                 editor.message = "Place a start before driving";
             editor.previous = ivec2(-1);
-            race = {};
-            chasePitch = 0;
-            dust = {};
-            trails = {};
-            pause = false;
+            restart();
         }
         if (edit)
             editor.menu(edit, c);
@@ -682,13 +806,11 @@ int main(int argc, char **argv) try {
             vp = camera.vp;
         } else {
             vec3 up;
-            if (key(ImGuiKey_R)) {
-                race = {};
-                chasePitch = 0;
-                dust = {};
-                trails = {};
-                pause = false;
-            }
+            if (key(ImGuiKey_O) && (!race.time || pause || race.state == State::Finished)) {
+                selection = (selection + 1) % (std::size(drivers) + 1);
+                restart();
+            } else if (key(ImGuiKey_R))
+                restart();
             if (key(ImGuiKey_P))
                 pause = !pause;
             if (key(ImGuiKey_C))
@@ -701,7 +823,10 @@ int main(int argc, char **argv) try {
                 int steps = int(ceil(dt * 120));
                 for (int i = 0; i < steps; ++i) {
                     float step = dt / steps;
+                    bool racing = race.state == State::Driving;
                     race.step(c, step, int(forward) - int(reverse), forward && reverse, steer);
+                    if (racing && race.time > 0)
+                        opponent.step(c, step);
                     trails.record(c, race);
                 }
                 if (race.state == State::Finished && (!best || race.time < best))
@@ -745,9 +870,20 @@ int main(int argc, char **argv) try {
                 crashEffects(dynamic, race);
             if (race.state == State::Splash)
                 spray(particles, race, eye, target);
+            if (opponent.driver) {
+                const Race &other = opponent.car;
+                Frame rival = other.pose(c);
+                if (distance(eye, rival.p) > 3 && distance(a.p, rival.p) > 2.5f) {
+                    Builder model;
+                    vehicle(model, rival, other.travel, other.braking, opponent.driver->paint);
+                    if (other.state == State::Crashed)
+                        crashEffects(model, other);
+                    dynamic.mesh.insert(dynamic.mesh.end(), model.mesh.begin(), model.mesh.end());
+                }
+            }
             trails.draw(dynamic, eye);
             meadow.draw(dynamic, c, eye);
-            hud(c, race, best, pause);
+            hud(c, race, opponent, best, pause);
             mat4 projection = perspective(radians(61.f), float(w) / h, .28f, 5400.f);
             projection[1][1] *= -1;
             vp = projection * lookAt(eye, target, up);
